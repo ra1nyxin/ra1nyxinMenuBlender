@@ -294,6 +294,59 @@ def generate_ground(context, s):
     context.view_layer.objects.active = obj
 
 
+def generate_cloud(context, s):
+    # The ellipsoid falloff confines the noisy volume to a cloud-shaped envelope.
+    sx, sy, sz = (v / 2 for v in s.cloud_size)
+    verts = [(x, y, z) for z in (-sz, sz) for y in (-sy, sy) for x in (-sx, sx)]
+    faces = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]
+    mat = bpy.data.materials.new("Cloud Volume")
+    mat.use_nodes = True
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    nodes.clear()
+    output = nodes.new("ShaderNodeOutputMaterial")
+    volume = nodes.new("ShaderNodeVolumePrincipled")
+    volume.inputs["Color"].default_value = (*s.cloud_color, 1)
+    volume.inputs["Anisotropy"].default_value = s.cloud_anisotropy
+    coord = nodes.new("ShaderNodeTexCoord")
+    distance = nodes.new("ShaderNodeVectorMath")
+    distance.operation = 'DISTANCE'
+    distance.inputs[1].default_value = (0.5, 0.5, 0.5)
+    links.new(coord.outputs["Generated"], distance.inputs[0])
+    envelope = nodes.new("ShaderNodeMapRange")
+    envelope.clamp = True
+    envelope.inputs["From Min"].default_value = 0.0
+    envelope.inputs["From Max"].default_value = 0.5
+    envelope.inputs["To Min"].default_value = 1.0
+    envelope.inputs["To Max"].default_value = 0.0
+    links.new(distance.outputs["Value"], envelope.inputs["Value"])
+    tex = nodes.new("ShaderNodeTexNoise")
+    tex.inputs["Scale"].default_value = s.cloud_scale
+    tex.inputs["Detail"].default_value = s.cloud_detail
+    tex.inputs["Distortion"].default_value = s.cloud_distortion
+    # Seed offsets the coordinates while preserving deterministic results.
+    offset = nodes.new("ShaderNodeVectorMath")
+    offset.operation = 'ADD'
+    rng = random.Random(s.cloud_seed)
+    offset.inputs[1].default_value = tuple(rng.uniform(-100, 100) for _ in range(3))
+    links.new(coord.outputs["Generated"], offset.inputs[0])
+    links.new(offset.outputs["Vector"], tex.inputs["Vector"])
+    shape = nodes.new("ShaderNodeMath")
+    shape.operation = 'MULTIPLY'
+    links.new(tex.outputs["Fac"], shape.inputs[0])
+    links.new(envelope.outputs["Result"], shape.inputs[1])
+    threshold = nodes.new("ShaderNodeMapRange")
+    threshold.clamp = True
+    threshold.inputs["From Min"].default_value = s.cloud_threshold
+    threshold.inputs["From Max"].default_value = s.cloud_threshold + s.cloud_edge
+    threshold.inputs["To Max"].default_value = s.cloud_density
+    links.new(shape.outputs[0], threshold.inputs["Value"])
+    links.new(threshold.outputs["Result"], volume.inputs["Density"])
+    links.new(volume.outputs["Volume"], output.inputs["Volume"])
+    obj = mesh_object("Cloud", verts, faces, collection(context, "云"), [mat])
+    obj.location = s.cloud_center
+    obj.display_type = 'WIRE'
+
+
 def generate_fog(context, s):
     sx, sy, sz = (v / 2 for v in s.fog_size)
     verts = [(x, y, z) for z in (-sz, sz) for y in (-sy, sy) for x in (-sx, sx)]

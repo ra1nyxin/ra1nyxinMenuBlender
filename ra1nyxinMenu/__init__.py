@@ -1,7 +1,7 @@
 bl_info = {
     "name": "ra1nyxinMenu",
     "author": "ra1nyxin",
-    "version": (0, 5, 3),
+    "version": (0, 6, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > ra1nyxin",
     "description": "Scene generators, animated dust and material presets",
@@ -12,7 +12,7 @@ import math
 
 import bpy
 from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty
-from .generators import generate_sky, generate_ground, generate_fog, generate_rain, generate_light, scatter
+from .generators import generate_sky, generate_ground, generate_cloud, generate_fog, generate_rain, generate_light, scatter
 from .effects import PRESETS, MATERIALS, apply_preset, make_dust, replace_material
 
 PRESET_ITEMS = {section: [(key, value[0], "") for key, value in presets.items()] for section, presets in PRESETS.items()}
@@ -24,7 +24,8 @@ def update_material_preset(settings, context):
 
 
 class RM_Settings(bpy.types.PropertyGroup):
-    section: EnumProperty(name="生成器", items=[('SKY', "天空", ""), ('GROUND', "地面", ""), ('FOG', "体积雾", ""), ('RAIN', "下雨", ""), ('LIGHT', "光影", ""), ('TREE', "树林", ""), ('GRASS', "草地", ""), ('DUST', "粉尘", ""), ('MATERIAL', "材质", "")])
+    section: EnumProperty(name="生成器", items=[('SKY', "天空", ""), ('GROUND', "地面", ""), ('CLOUD', "云", ""), ('FOG', "体积雾", ""), ('RAIN', "下雨", ""), ('LIGHT', "光影", ""), ('TREE', "树林", ""), ('GRASS', "草地", ""), ('DUST', "粉尘", ""), ('MATERIAL', "材质", "")])
+    cloud_preset: EnumProperty(name="预设", items=PRESET_ITEMS['CLOUD'])
     fog_preset: EnumProperty(name="预设", items=PRESET_ITEMS['FOG'])
     rain_preset: EnumProperty(name="预设", items=PRESET_ITEMS['RAIN'])
     grass_preset: EnumProperty(name="预设", items=PRESET_ITEMS['GRASS'])
@@ -62,6 +63,17 @@ class RM_Settings(bpy.types.PropertyGroup):
     ground_falloff: FloatProperty(name="边缘下降", default=0, min=0, max=1, description="向边缘平滑降低地形，适合岛屿")
     ground_smooth: BoolProperty(name="平滑着色", default=True)
     ground_color: FloatVectorProperty(name="地面颜色", subtype='COLOR', size=3, min=0, max=1, default=(0.19, 0.25, 0.12))
+    cloud_size: FloatVectorProperty(name="范围", subtype='XYZ', size=3, default=(16, 12, 6), min=0.1, max=1000)
+    cloud_center: FloatVectorProperty(name="中心位置", subtype='XYZ', size=3, default=(0, 0, 12))
+    cloud_density: FloatProperty(name="密度", default=0.8, min=0, max=20)
+    cloud_scale: FloatProperty(name="云团尺度", default=3.5, min=0.1, max=100)
+    cloud_detail: FloatProperty(name="细节", default=5, min=0, max=15)
+    cloud_threshold: FloatProperty(name="云量阈值", default=0.15, min=0, max=0.95)
+    cloud_edge: FloatProperty(name="边缘柔和度", default=0.18, min=0.01, max=1)
+    cloud_distortion: FloatProperty(name="噪声扭曲", default=0.25, min=0, max=20)
+    cloud_seed: IntProperty(name="随机种子", default=1, min=0)
+    cloud_anisotropy: FloatProperty(name="各向异性", default=0.2, min=-0.99, max=0.99)
+    cloud_color: FloatVectorProperty(name="颜色", subtype='COLOR', size=3, min=0, max=1, default=(0.95, 0.97, 1))
     fog_size: FloatVectorProperty(name="范围", subtype='XYZ', size=3, default=(40, 40, 12), min=0.1, max=1000)
     fog_height: FloatProperty(name="中心高度", default=4, subtype='DISTANCE')
     fog_density: FloatProperty(name="密度", default=0.03, min=0, max=10)
@@ -186,6 +198,8 @@ class RM_OT_generate(bpy.types.Operator):
                 generate_sky(context, s)
             elif s.section == 'GROUND':
                 generate_ground(context, s)
+            elif s.section == 'CLOUD':
+                generate_cloud(context, s)
             elif s.section == 'FOG':
                 generate_fog(context, s)
             elif s.section == 'RAIN':
@@ -216,7 +230,7 @@ class RM_OT_apply_preset(bpy.types.Operator):
 
     def execute(self, context):
         settings = context.scene.ra1nyxin_menu
-        if settings.section not in {'FOG', 'RAIN', 'GRASS', 'DUST', 'MATERIAL'}:
+        if settings.section not in {'CLOUD', 'FOG', 'RAIN', 'GRASS', 'DUST', 'MATERIAL'}:
             return {'CANCELLED'}
         apply_preset(settings)
         return {'FINISHED'}
@@ -225,6 +239,7 @@ class RM_OT_apply_preset(bpy.types.Operator):
 FIELDS = {
     'SKY': ("sky_elevation", "sky_rotation", "sky_strength", "sky_size", "sky_intensity", "sky_air", "sky_dust", "sky_ozone", "sky_sun_disc", "sky_altitude", "sky_clouds", "sky_cloud_scale", "sky_cloud_coverage", "sky_cloud_opacity", "sky_cloud_color"),
     'GROUND': ("ground_type", "ground_center", "ground_size", "ground_rectangular", "ground_y_size", "ground_resolution", "ground_ridge", "ground_crater_depth", "ground_height", "ground_scale", "ground_detail", "ground_roughness", "ground_seed", "ground_base", "ground_falloff", "ground_smooth", "ground_color"),
+    'CLOUD': ("cloud_size", "cloud_center", "cloud_density", "cloud_scale", "cloud_detail", "cloud_threshold", "cloud_edge", "cloud_distortion", "cloud_seed", "cloud_anisotropy", "cloud_color"),
     'FOG': ("fog_size", "fog_center", "fog_height", "fog_falloff", "fog_density", "fog_color", "fog_anisotropy", "fog_noise", "fog_noise_scale", "fog_noise_detail", "fog_noise_roughness", "fog_noise_distortion"),
     'RAIN': ("rain_count", "rain_size", "rain_center", "rain_height", "rain_length", "rain_width", "rain_speed", "rain_speed_variation", "rain_roughness", "rain_wind", "rain_direction", "rain_variation", "rain_seed", "rain_color"),
     'LIGHT': ("light_target", "light_type", "light_spot_size", "light_spot_blend", "light_power", "light_fill", "light_rim", "light_distance", "light_height", "light_size", "light_angle", "light_color", "light_use_fill", "light_fill_color", "light_use_rim", "light_rim_color"),
@@ -251,11 +266,9 @@ class RM_PT_panel(bpy.types.Panel):
         if s.section == 'MATERIAL':
             layout.label(text="先选中需要替换材质的物体", icon='INFO')
             layout.label(text="替换当前活动材质槽")
-            if s.mat_emission > 0:
-                layout.label(text="辅助光也会影响 Cycles", icon='LIGHT')
             if s.mat_geometry:
                 layout.label(text="几何起伏作用于整个网格", icon='INFO')
-        if s.section in {'FOG', 'RAIN', 'GRASS', 'DUST', 'MATERIAL'}:
+        if s.section in {'CLOUD', 'FOG', 'RAIN', 'GRASS', 'DUST', 'MATERIAL'}:
             preset = layout.box()
             preset.prop(s, "material_preset" if s.section == 'MATERIAL' else s.section.lower() + "_preset")
             preset.operator("ra1nyxin_menu.apply_preset", icon='PRESET')
@@ -284,7 +297,7 @@ class RM_PT_panel(bpy.types.Panel):
             if field == "tree_layers" and s.tree_type != 'PINE':
                 continue
             box.prop(s, field)
-        labels = {'SKY': '生成天空', 'GROUND': '生成地面', 'FOG': '生成体积雾', 'RAIN': '生成下雨',
+        labels = {'SKY': '生成天空', 'GROUND': '生成地面', 'CLOUD': '生成云', 'FOG': '生成体积雾', 'RAIN': '生成下雨',
                   'LIGHT': '生成光影', 'TREE': '生成树林', 'GRASS': '生成草地', 'DUST': '生成粉尘', 'MATERIAL': '替换活动材质'}
         layout.operator("ra1nyxin_menu.generate", text=labels[s.section], icon='MATERIAL' if s.section == 'MATERIAL' else 'ADD')
 

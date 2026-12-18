@@ -6,6 +6,12 @@ import bpy
 from .generators import collection, material, mesh_object
 
 PRESETS = {
+    'CLOUD': {
+        'CUMULUS': ("积云", dict(cloud_size=(16, 12, 6), cloud_density=0.8, cloud_scale=3.5, cloud_detail=5, cloud_threshold=0.15, cloud_edge=0.18, cloud_distortion=0.25, cloud_color=(0.95, 0.97, 1))),
+        'WISPY': ("薄云", dict(cloud_size=(30, 18, 3), cloud_density=0.25, cloud_scale=5, cloud_detail=4, cloud_threshold=0.19, cloud_edge=0.25, cloud_distortion=0.6, cloud_color=(0.95, 0.97, 1))),
+        'STORM': ("乌云", dict(cloud_size=(28, 24, 9), cloud_density=1.6, cloud_scale=2.8, cloud_detail=6, cloud_threshold=0.12, cloud_edge=0.2, cloud_distortion=0.35, cloud_color=(0.55, 0.59, 0.65))),
+        'SUNSET': ("晚霞云", dict(cloud_size=(22, 16, 5), cloud_density=0.7, cloud_scale=3.5, cloud_detail=5, cloud_threshold=0.14, cloud_edge=0.2, cloud_distortion=0.35, cloud_color=(1, 0.7, 0.5))),
+    },
     'FOG': {
         'MIST': ("薄雾", dict(fog_density=0.015, fog_noise=0.25, fog_falloff=0.5, fog_anisotropy=0.2, fog_color=(0.83, 0.87, 0.92))),
         'DENSE': ("浓雾", dict(fog_density=0.12, fog_noise=0.55, fog_falloff=0.1, fog_anisotropy=0.1, fog_color=(0.68, 0.72, 0.75))),
@@ -34,6 +40,7 @@ PRESETS = {
 
 # Restore all preset-controlled settings on each application, independent of the previous preset.
 PRESET_DEFAULTS = {
+    'CLOUD': dict(cloud_size=(16, 12, 6), cloud_density=0.8, cloud_scale=3.5, cloud_detail=5, cloud_threshold=0.15, cloud_edge=0.18, cloud_distortion=0.25, cloud_color=(0.95, 0.97, 1), cloud_anisotropy=0.2),
     'FOG': dict(fog_size=(40, 40, 12), fog_height=4, fog_density=0.03, fog_color=(0.8, 0.85, 0.9),
                 fog_anisotropy=0.2, fog_noise=0.35, fog_falloff=0, fog_noise_scale=1,
                 fog_noise_detail=2, fog_noise_roughness=0.5, fog_noise_distortion=0),
