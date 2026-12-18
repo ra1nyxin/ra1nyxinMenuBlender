@@ -80,6 +80,80 @@ assert max(v.co.z for v in bpy.context.active_object.data.vertices) > 3
 s.tree_type = 'PINE'
 generate('TREE')
 assert len(bpy.data.objects['Tree.010'].data.vertices) != len(tree.data.vertices)
+
+# Exercise the new branches under the same localized Blender session.
+s.sky_clouds = True
+generate('SKY')
+world_nodes = bpy.context.scene.world.node_tree.nodes
+assert any(n.bl_idname == 'ShaderNodeTexNoise' for n in world_nodes)
+s.ground_center = (5, -3, 2)
+s.ground_rectangular = True
+s.ground_size = 40
+s.ground_y_size = 24
+for terrain in ('DUNES', 'CRATER'):
+    s.ground_type = terrain
+    generate('GROUND')
+    surface = bpy.context.active_object
+    assert abs(surface.dimensions.x - 40) < 0.001
+    assert abs(surface.dimensions.y - 24) < 0.001
+    assert abs(surface.location.x - 5) < 0.001
+    assert max(v.co.z for v in surface.data.vertices) - min(v.co.z for v in surface.data.vertices) > 0.1
+s.fog_center = (4, -5)
+s.fog_falloff = 0.8
+generate('FOG')
+fog2 = next(o for o in bpy.context.scene.objects if o.name.startswith('ra1nyxin Fog.') and o.location.x == 4)
+assert abs(fog2.location.y + 5) < 0.001
+assert any(n.bl_idname == 'ShaderNodeSeparateXYZ' for n in fog2.data.materials[0].node_tree.nodes)
+s.rain_center = (2, 3)
+s.rain_speed_variation = 0.8
+generate('RAIN')
+rain2 = next(o for o in bpy.context.scene.objects if o.name.startswith('ra1nyxin Rain.') and o.location.x == 2)
+speeds = rain2.data.attributes['rain_speed_factor'].data
+assert abs(speeds[0].value - speeds[4].value) > 0.00001
+for light_type in ('POINT', 'SPOT'):
+    s.light_type = light_type
+    before = set(bpy.data.objects)
+    generate('LIGHT')
+    lights = [o for o in bpy.data.objects if o not in before and o.type == 'LIGHT']
+    assert lights and all(o.data.type == light_type for o in lights)
+    if light_type == 'SPOT':
+        assert abs(lights[0].data.spot_size - s.light_spot_size) < 0.0001
+s.ground_type = 'FLAT'
+s.ground_falloff = 0
+generate('GROUND')
+surface = bpy.context.active_object
+s.tree_type = 'PALM'
+s.tree_count = 12
+s.tree_spacing = 3
+before = set(bpy.data.objects)
+generate('TREE')
+trees = [o for o in bpy.data.objects if o not in before]
+assert len(trees) == s.tree_count
+for i, a in enumerate(trees):
+    for b in trees[i+1:]:
+        assert ((a.location.x-b.location.x)**2 + (a.location.y-b.location.y)**2) ** 0.5 >= 2.999
+assert len(trees[0].data.polygons) > 20
+s.grass_segments = 5
+s.grass_spacing = 1
+s.grass_count = 15
+before = set(bpy.data.objects)
+generate('GRASS')
+grasses = [o for o in bpy.data.objects if o not in before]
+assert len(grasses) == s.grass_count
+assert len(grasses[0].data.polygons) == s.grass_blades * s.grass_segments
+for i, a in enumerate(grasses):
+    for b in grasses[i+1:]:
+        assert ((a.location.x-b.location.x)**2 + (a.location.y-b.location.y)**2) ** 0.5 >= 0.999
+# Impossible filter produces no empty collection or orphaned plant mesh.
+s.tree_min_height = 100
+s.tree_max_height = 101
+before_collections = len(bpy.data.collections)
+before_meshes = len(bpy.data.meshes)
+generate('TREE')
+assert len(bpy.data.collections) == before_collections
+assert len(bpy.data.meshes) == before_meshes
+print('Extended generator tests passed')
+
 addon.unregister()
 assert not hasattr(bpy.types.Scene, 'ra1nyxin_menu')
 print('All localized and feature tests passed')
