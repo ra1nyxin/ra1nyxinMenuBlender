@@ -1,3 +1,5 @@
+<img width="100%" height="100%" alt="awa" src="https://github.com/user-attachments/assets/42e5c476-3890-4ffa-8c43-3c33d682fb87" />
+
 # ra1nyxinMenu
 
 在 Blender 侧栏里生成天空、地形、雾、雨、灯光和植被。
