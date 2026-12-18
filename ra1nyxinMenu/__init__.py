@@ -1,7 +1,7 @@
 bl_info = {
     "name": "ra1nyxinMenu",
     "author": "ra1nyxin",
-    "version": (0, 5, 1),
+    "version": (0, 5, 2),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > ra1nyxin",
     "description": "Scene generators, animated dust and material presets",
@@ -19,13 +19,17 @@ PRESET_ITEMS = {section: [(key, value[0], "") for key, value in presets.items()]
 MATERIAL_ITEMS = [(key, value[0], "") for key, value in MATERIALS.items()]
 
 
+def update_material_preset(settings, context):
+    apply_preset(settings)
+
+
 class RM_Settings(bpy.types.PropertyGroup):
     section: EnumProperty(name="生成器", items=[('SKY', "天空", ""), ('GROUND', "地面", ""), ('FOG', "体积雾", ""), ('RAIN', "下雨", ""), ('LIGHT', "光影", ""), ('TREE', "树林", ""), ('GRASS', "草地", ""), ('DUST', "粉尘", ""), ('MATERIAL', "材质", "")])
     fog_preset: EnumProperty(name="预设", items=PRESET_ITEMS['FOG'])
     rain_preset: EnumProperty(name="预设", items=PRESET_ITEMS['RAIN'])
     grass_preset: EnumProperty(name="预设", items=PRESET_ITEMS['GRASS'])
     dust_preset: EnumProperty(name="预设", items=PRESET_ITEMS['DUST'])
-    material_preset: EnumProperty(name="材质预设", items=MATERIAL_ITEMS)
+    material_preset: EnumProperty(name="材质预设", items=MATERIAL_ITEMS, update=update_material_preset)
     sky_elevation: FloatProperty(name="太阳高度", subtype='ANGLE', default=0.5, min=-1.5, max=1.5)
     sky_rotation: FloatProperty(name="太阳方位", subtype='ANGLE', default=0.0)
     sky_strength: FloatProperty(name="天空强度", default=1.0, min=0, max=20)
@@ -244,6 +248,8 @@ class RM_PT_panel(bpy.types.Panel):
         if s.section == 'MATERIAL':
             layout.label(text="先选中需要替换材质的物体", icon='INFO')
             layout.label(text="替换当前活动材质槽")
+            if s.mat_emission > 0:
+                layout.label(text="照亮周围：推荐 Cycles", icon='LIGHT')
             if s.mat_geometry:
                 layout.label(text="几何起伏作用于整个网格", icon='INFO')
         if s.section in {'FOG', 'RAIN', 'GRASS', 'DUST', 'MATERIAL'}:

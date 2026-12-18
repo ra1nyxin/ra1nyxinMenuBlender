@@ -72,6 +72,18 @@ bpy.ops.ra1nyxin_menu.apply_preset()
 assert bpy.ops.ra1nyxin_menu.generate() == {'FINISHED'}
 assert obj.data.materials[1] == second
 
+# Selecting an emissive preset applies its settings immediately, including after a different preset.
+s.section='MATERIAL'
+s.material_preset='STEEL'
+s.material_preset='NEON'
+assert s.mat_emission == 8
+assert bpy.ops.ra1nyxin_menu.generate() == {'FINISHED'}
+node=next(n for n in obj.active_material.node_tree.nodes if n.bl_idname=='ShaderNodeBsdfPrincipled')
+assert node.inputs['Emission Strength'].default_value == 8
+s.material_preset='WOOD'
+assert s.mat_emission == 0
+print('Automatic emissive preset passed')
+
 # Wood relief changes evaluated geometry without editing the source mesh.
 s.material_preset='WOOD'
 assert bpy.ops.ra1nyxin_menu.apply_preset() == {'FINISHED'}
