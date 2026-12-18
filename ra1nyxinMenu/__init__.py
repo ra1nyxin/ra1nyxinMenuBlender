@@ -1,0 +1,458 @@
+bl_info = {
+    "name": "ra1nyxinMenu",
+    "author": "ra1nyxin",
+    "version": (0, 1, 0),
+    "blender": (4, 2, 0),
+    "location": "View3D > Sidebar > ra1nyxin",
+    "description": "Scene generators for skies, terrain, fog, rain, lighting, trees and grass",
+    "category": "3D View",
+}
+
+import math
+import random
+
+import bpy
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty
+from mathutils import Vector, noise
+from mathutils.bvhtree import BVHTree
+
+
+def material(name, color, roughness=0.8):
+    mat = bpy.data.materials.new(name)
+    mat.diffuse_color = (*color, 1)
+    mat.use_nodes = True
+    node = mat.node_tree.nodes.get("Principled BSDF")
+    node.inputs["Base Color"].default_value = (*color, 1)
+    node.inputs["Roughness"].default_value = roughness
+    return mat
+
+
+def collection(context, name):
+    c = bpy.data.collections.new("ra1nyxin | " + name)
+    context.scene.collection.children.link(c)
+    return c
+
+
+def mesh_object(name, verts, faces, coll, mats=(), indices=None):
+    mesh = bpy.data.meshes.new(name)
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
+    obj = bpy.data.objects.new(name, mesh)
+    coll.objects.link(obj)
+    for mat in mats:
+        mesh.materials.append(mat)
+    if indices:
+        for poly, index in zip(mesh.polygons, indices):
+            poly.material_index = index
+    return obj
+
+
+def cylinder(verts, faces, indices, center, radius, height, segments, mat_index=0, top_radius=None):
+    x, y, z = center
+    top_radius = radius if top_radius is None else top_radius
+    start = len(verts)
+    for zz, rr in ((z, radius), (z + height, top_radius)):
+        for i in range(segments):
+            a = 2 * math.pi * i / segments
+            verts.append((x + rr * math.cos(a), y + rr * math.sin(a), zz))
+    faces.append(tuple(start + i for i in reversed(range(segments))))
+    indices.append(mat_index)
+    faces.append(tuple(start + segments + i for i in range(segments)))
+    indices.append(mat_index)
+    for i in range(segments):
+        j = (i + 1) % segments
+        faces.append((start + i, start + j, start + segments + j, start + segments + i))
+        indices.append(mat_index)
+
+
+def create_tree_mesh(s):
+    v, f, ids = [], [], []
+    cylinder(v, f, ids, (0, 0, 0), s.tree_trunk_radius, s.tree_height * 0.72, 8, 0, s.tree_trunk_radius * 0.65)
+    for layer in range(s.tree_layers):
+        t = layer / max(1, s.tree_layers)
+        z = s.tree_height * (0.28 + t * 0.58)
+        radius = s.tree_crown_radius * (1 - t * 0.65)
+        cylinder(v, f, ids, (0, 0, z), radius, s.tree_height * 0.38, 10, 1, 0.01)
+    mesh = bpy.data.meshes.new("ra1nyxin Tree Mesh")
+    mesh.from_pydata(v, [], f)
+    mesh.update()
+    mesh.materials.append(material("ra1nyxin Bark", s.tree_bark))
+    mesh.materials.append(material("ra1nyxin Leaves", s.tree_leaf))
+    for p, idx in zip(mesh.polygons, ids):
+        p.material_index = idx
+    return mesh
+
+
+def create_grass_mesh(s):
+    verts, faces = [], []
+    for i in range(s.grass_blades):
+        a = i * math.pi / s.grass_blades
+        dx, dy = math.cos(a) * s.grass_width / 2, math.sin(a) * s.grass_width / 2
+        base = len(verts)
+        verts.extend([(-dx, -dy, 0), (dx, dy, 0), (dx * 0.12 + s.grass_bend, dy * 0.12, s.grass_height), (-dx * 0.12 + s.grass_bend, -dy * 0.12, s.grass_height)])
+        faces.append((base, base + 1, base + 2, base + 3))
+    mesh = bpy.data.meshes.new("ra1nyxin Grass Mesh")
+    mesh.from_pydata(verts, [], faces)
+    mesh.update()
+    mesh.materials.append(material("ra1nyxin Grass", s.grass_color))
+    return mesh
+
+
+def scatter(context, s, kind):
+    surface = context.active_object
+    if not surface or surface.type != 'MESH':
+        raise ValueError("请先选中要散布的网格表面")
+    depsgraph = context.evaluated_depsgraph_get()
+    evaluated = surface.evaluated_get(depsgraph)
+    bvh = BVHTree.FromObject(evaluated, depsgraph)
+    if bvh is None:
+        raise ValueError("无法读取选中的网格")
+    corners = [surface.matrix_world @ Vector(corner) for corner in surface.bound_box]
+    xmin, xmax = min(v.x for v in corners), max(v.x for v in corners)
+    ymin, ymax = min(v.y for v in corners), max(v.y for v in corners)
+    zmax = max(v.z for v in corners) + 1
+    inv = surface.matrix_world.inverted()
+    direction = (inv.to_3x3() @ Vector((0, 0, -1))).normalized()
+    is_tree = kind == 'tree'
+    count = s.tree_count if is_tree else s.grass_count
+    seed = s.tree_seed if is_tree else s.grass_seed
+    scale_min = s.tree_scale_min if is_tree else s.grass_scale_min
+    scale_max = s.tree_scale_max if is_tree else s.grass_scale_max
+    if scale_min > scale_max:
+        raise ValueError("最小缩放不能大于最大缩放")
+    mesh = create_tree_mesh(s) if is_tree else create_grass_mesh(s)
+    coll = collection(context, "树林" if is_tree else "草地")
+    rng = random.Random(seed)
+    placed = 0
+    for _ in range(count * 10):
+        if placed >= count:
+            break
+        world_origin = Vector((rng.uniform(xmin, xmax), rng.uniform(ymin, ymax), zmax))
+        hit, normal, _, _ = bvh.ray_cast(inv @ world_origin, direction)
+        if hit is None:
+            continue
+        world_normal = (inv.transposed().to_3x3() @ normal).normalized()
+        max_slope = s.tree_slope if is_tree else s.grass_slope
+        if world_normal.z < math.cos(max_slope):
+            continue
+        obj = bpy.data.objects.new("Tree" if is_tree else "Grass", mesh)
+        coll.objects.link(obj)
+        obj.location = surface.matrix_world @ hit
+        obj.rotation_euler.z = rng.uniform(0, 2 * math.pi)
+        scale = rng.uniform(scale_min, scale_max)
+        obj.scale = (scale, scale, scale)
+        placed += 1
+    return placed
+
+
+class RM_Settings(bpy.types.PropertyGroup):
+    section: EnumProperty(name="生成器", items=[('SKY', "天空", ""), ('GROUND', "地面", ""), ('FOG', "体积雾", ""), ('RAIN', "下雨", ""), ('LIGHT', "光影", ""), ('TREE', "树林", ""), ('GRASS', "草地", "")])
+    sky_elevation: FloatProperty(name="太阳高度", subtype='ANGLE', default=0.5, min=-1.5, max=1.5)
+    sky_rotation: FloatProperty(name="太阳方位", subtype='ANGLE', default=0.0)
+    sky_strength: FloatProperty(name="天空强度", default=1.0, min=0, max=20)
+    sky_size: FloatProperty(name="太阳角直径", subtype='ANGLE', default=0.00918, min=0.001, max=0.2)
+    sky_intensity: FloatProperty(name="太阳强度", default=1.0, min=0, max=20)
+    sky_air: FloatProperty(name="空气密度", default=1.0, min=0, max=10)
+    sky_dust: FloatProperty(name="尘埃密度", default=1.0, min=0, max=10)
+    sky_ozone: FloatProperty(name="臭氧密度", default=1.0, min=0, max=10)
+    ground_type: EnumProperty(name="地形", items=[('FLAT', "平地", ""), ('HILLS', "丘陵", ""), ('MOUNTAINS', "山地", "")], default='HILLS')
+    ground_size: FloatProperty(name="尺寸", default=40, min=0.1, max=1000, subtype='DISTANCE')
+    ground_resolution: IntProperty(name="每边网格数", default=100, min=2, max=500)
+    ground_height: FloatProperty(name="高度", default=4, min=0, max=200, subtype='DISTANCE')
+    ground_scale: FloatProperty(name="地形尺度", default=0.12, min=0.001, max=10)
+    ground_detail: IntProperty(name="细节层数", default=4, min=1, max=8)
+    ground_roughness: FloatProperty(name="细节衰减", default=0.5, min=0, max=1)
+    ground_seed: IntProperty(name="随机种子", default=1, min=0)
+    ground_color: FloatVectorProperty(name="地面颜色", subtype='COLOR', size=3, min=0, max=1, default=(0.19, 0.25, 0.12))
+    fog_size: FloatVectorProperty(name="范围", subtype='XYZ', size=3, default=(40, 40, 12), min=0.1, max=1000)
+    fog_height: FloatProperty(name="中心高度", default=4, subtype='DISTANCE')
+    fog_density: FloatProperty(name="密度", default=0.03, min=0, max=10)
+    fog_color: FloatVectorProperty(name="颜色", subtype='COLOR', size=3, min=0, max=1, default=(0.8, 0.85, 0.9))
+    fog_anisotropy: FloatProperty(name="各向异性", default=0.2, min=-0.99, max=0.99)
+    fog_noise: FloatProperty(name="噪声强度", default=0.35, min=0, max=1)
+    fog_noise_scale: FloatProperty(name="噪声尺度", default=1.0, min=0.001, max=100)
+    rain_count: IntProperty(name="雨滴数量", default=1500, min=1, max=30000)
+    rain_size: FloatVectorProperty(name="范围", subtype='XYZ', size=3, default=(30, 30, 20), min=0.1, max=1000)
+    rain_height: FloatProperty(name="中心高度", default=10, subtype='DISTANCE')
+    rain_length: FloatProperty(name="雨线长度", default=0.7, min=0.01, max=20)
+    rain_width: FloatProperty(name="雨线宽度", default=0.015, min=0.001, max=1)
+    rain_speed: FloatProperty(name="每帧下落距离", default=0.5, min=0.01, max=20)
+    rain_wind: FloatProperty(name="风倾斜", default=0.15, min=-3, max=3)
+    rain_seed: IntProperty(name="随机种子", default=1, min=0)
+    rain_color: FloatVectorProperty(name="颜色", subtype='COLOR', size=3, min=0, max=1, default=(0.55, 0.68, 0.8))
+    light_power: FloatProperty(name="主灯能量", default=1000, min=0, max=1000000)
+    light_fill: FloatProperty(name="补光比例", default=0.35, min=0, max=5)
+    light_rim: FloatProperty(name="轮廓光比例", default=0.6, min=0, max=5)
+    light_distance: FloatProperty(name="灯光距离", default=8, min=0.1, max=1000)
+    light_height: FloatProperty(name="灯光高度", default=5, min=-1000, max=1000)
+    light_size: FloatProperty(name="灯光尺寸", default=4, min=0.01, max=100)
+    light_color: FloatVectorProperty(name="主灯颜色", subtype='COLOR', size=3, min=0, max=1, default=(1.0, 0.85, 0.7))
+    light_target: FloatVectorProperty(name="目标位置", subtype='XYZ', size=3, default=(0, 0, 0))
+    tree_count: IntProperty(name="数量", default=120, min=1, max=10000)
+    tree_seed: IntProperty(name="随机种子", default=1, min=0)
+    tree_height: FloatProperty(name="树高", default=5, min=0.1, max=100)
+    tree_trunk_radius: FloatProperty(name="树干半径", default=0.18, min=0.01, max=10)
+    tree_crown_radius: FloatProperty(name="树冠半径", default=1.5, min=0.05, max=50)
+    tree_layers: IntProperty(name="树冠层数", default=4, min=1, max=10)
+    tree_scale_min: FloatProperty(name="最小缩放", default=0.7, min=0.01, max=10)
+    tree_scale_max: FloatProperty(name="最大缩放", default=1.3, min=0.01, max=10)
+    tree_slope: FloatProperty(name="最大坡度", subtype='ANGLE', default=0.8, min=0, max=1.5707)
+    tree_bark: FloatVectorProperty(name="树干颜色", subtype='COLOR', size=3, min=0, max=1, default=(0.16, 0.07, 0.03))
+    tree_leaf: FloatVectorProperty(name="树叶颜色", subtype='COLOR', size=3, min=0, max=1, default=(0.05, 0.22, 0.06))
+    grass_count: IntProperty(name="草丛数量", default=1500, min=1, max=30000)
+    grass_seed: IntProperty(name="随机种子", default=1, min=0)
+    grass_height: FloatProperty(name="草高", default=0.7, min=0.01, max=20)
+    grass_width: FloatProperty(name="草宽", default=0.15, min=0.001, max=10)
+    grass_bend: FloatProperty(name="弯曲", default=0.1, min=-10, max=10)
+    grass_blades: IntProperty(name="每丛叶片数", default=3, min=1, max=12)
+    grass_scale_min: FloatProperty(name="最小缩放", default=0.6, min=0.01, max=10)
+    grass_scale_max: FloatProperty(name="最大缩放", default=1.4, min=0.01, max=10)
+    grass_slope: FloatProperty(name="最大坡度", subtype='ANGLE', default=1.0, min=0, max=1.5707)
+    grass_color: FloatVectorProperty(name="颜色", subtype='COLOR', size=3, min=0, max=1, default=(0.09, 0.28, 0.05))
+
+
+def generate_sky(context, s):
+    world = bpy.data.worlds.new("ra1nyxin Sky")
+    world.use_nodes = True
+    nodes = world.node_tree.nodes
+    nodes.clear()
+    output = nodes.new("ShaderNodeOutputWorld")
+    background = nodes.new("ShaderNodeBackground")
+    sky = nodes.new("ShaderNodeTexSky")
+    sky.sky_type = 'SINGLE_SCATTERING' if bpy.app.version >= (5, 3, 0) else 'NISHITA'
+    sky.sun_elevation, sky.sun_rotation = s.sky_elevation, s.sky_rotation
+    sky.sun_size, sky.sun_intensity = s.sky_size, s.sky_intensity
+    sky.air_density, sky.ozone_density = s.sky_air, s.sky_ozone
+    if hasattr(sky, "aerosol_density"):
+        sky.aerosol_density = s.sky_dust
+    else:
+        sky.dust_density = s.sky_dust
+    background.inputs["Strength"].default_value = s.sky_strength
+    world.node_tree.links.new(sky.outputs["Color"], background.inputs["Color"])
+    world.node_tree.links.new(background.outputs["Background"], output.inputs["Surface"])
+    context.scene.world = world
+
+
+def generate_ground(context, s):
+    n = s.ground_resolution
+    verts, faces = [], []
+    rng = random.Random(s.ground_seed)
+    ox, oy = rng.uniform(-1000, 1000), rng.uniform(-1000, 1000)
+    for y in range(n + 1):
+        for x in range(n + 1):
+            px = (x / n - 0.5) * s.ground_size
+            py = (y / n - 0.5) * s.ground_size
+            height = 0
+            amplitude, frequency = 1, 1
+            if s.ground_type != 'FLAT':
+                for _ in range(s.ground_detail):
+                    value = noise.noise_vector(Vector((px * s.ground_scale * frequency + ox, py * s.ground_scale * frequency + oy, 0))).x
+                    height += value * amplitude
+                    frequency *= 2
+                    amplitude *= s.ground_roughness
+                height *= s.ground_height
+                if s.ground_type == 'MOUNTAINS':
+                    height = abs(height) * 1.8
+            verts.append((px, py, height))
+    for y in range(n):
+        for x in range(n):
+            i = y * (n + 1) + x
+            faces.append((i, i + 1, i + n + 2, i + n + 1))
+    obj = mesh_object("ra1nyxin Ground", verts, faces, collection(context, "地面"), [material("ra1nyxin Ground", s.ground_color)])
+    for face in obj.data.polygons:
+        face.use_smooth = True
+    bpy.ops.object.select_all(action='DESELECT')
+    obj.select_set(True)
+    context.view_layer.objects.active = obj
+
+
+def generate_fog(context, s):
+    sx, sy, sz = (v / 2 for v in s.fog_size)
+    verts = [(x, y, z) for z in (-sz, sz) for y in (-sy, sy) for x in (-sx, sx)]
+    faces = [(0, 2, 3, 1), (4, 5, 7, 6), (0, 1, 5, 4), (2, 6, 7, 3), (0, 4, 6, 2), (1, 3, 7, 5)]
+    mat = bpy.data.materials.new("ra1nyxin Fog")
+    mat.use_nodes = True
+    nodes = mat.node_tree.nodes
+    nodes.clear()
+    out = nodes.new("ShaderNodeOutputMaterial")
+    volume = nodes.new("ShaderNodeVolumePrincipled")
+    volume.inputs["Color"].default_value = (*s.fog_color, 1)
+    volume.inputs["Anisotropy"].default_value = s.fog_anisotropy
+    tex = nodes.new("ShaderNodeTexNoise")
+    tex.inputs["Scale"].default_value = s.fog_noise_scale
+    mix = nodes.new("ShaderNodeMapRange")
+    mix.inputs["From Min"].default_value = 0
+    mix.inputs["From Max"].default_value = 1
+    mix.inputs["To Min"].default_value = s.fog_density * (1 - s.fog_noise)
+    mix.inputs["To Max"].default_value = s.fog_density
+    links = mat.node_tree.links
+    links.new(tex.outputs["Fac"], mix.inputs["Value"])
+    links.new(mix.outputs["Result"], volume.inputs["Density"])
+    links.new(volume.outputs["Volume"], out.inputs["Volume"])
+    obj = mesh_object("ra1nyxin Fog", verts, faces, collection(context, "体积雾"), [mat])
+    obj.location.z = s.fog_height
+    obj.display_type = 'WIRE'
+
+
+def generate_rain(context, s):
+    rng = random.Random(s.rain_seed)
+    verts, faces = [], []
+    sx, sy, sz = s.rain_size
+    # A vertical streak with cyclic movement, wrapped independently inside the volume.
+    coll = collection(context, "雨")
+    mat = material("ra1nyxin Rain", s.rain_color, 0.15)
+    for i in range(s.rain_count):
+        x, y = rng.uniform(-sx / 2, sx / 2), rng.uniform(-sy / 2, sy / 2)
+        z = rng.uniform(-sz / 2, sz / 2)
+        w, length = s.rain_width / 2, s.rain_length
+        k = len(verts)
+        verts.extend([(x-w, y, z), (x+w, y, z), (x+w+s.rain_wind*length, y, z+length), (x-w+s.rain_wind*length, y, z+length)])
+        faces.append((k, k+1, k+2, k+3))
+    obj = mesh_object("ra1nyxin Rain", verts, faces, coll, [mat])
+    obj.location.z = s.rain_height
+    # Store one phase per streak so its four vertices wrap together.
+    phase = obj.data.attributes.new("rain_phase", 'FLOAT', 'POINT')
+    for i, value in enumerate(phase.data):
+        value.value = verts[i // 4 * 4][2]
+    group = bpy.data.node_groups.new("ra1nyxin Rain Motion", 'GeometryNodeTree')
+    group.interface.new_socket(name="Geometry", in_out='INPUT', socket_type='NodeSocketGeometry')
+    group.interface.new_socket(name="Geometry", in_out='OUTPUT', socket_type='NodeSocketGeometry')
+    nodes, links = group.nodes, group.links
+    inp = nodes.new("NodeGroupInput")
+    out = nodes.new("NodeGroupOutput")
+    setpos = nodes.new("GeometryNodeSetPosition")
+    attr = nodes.new("GeometryNodeInputNamedAttribute")
+    attr.data_type = 'FLOAT'
+    attr.inputs["Name"].default_value = "rain_phase"
+    time = nodes.new("GeometryNodeInputSceneTime")
+    def math_node(operation):
+        node = nodes.new("ShaderNodeMath")
+        node.operation = operation
+        return node
+    speed = math_node('MULTIPLY')
+    speed.inputs[1].default_value = s.rain_speed
+    sub = math_node('SUBTRACT')
+    add = math_node('ADD')
+    add.inputs[1].default_value = sz / 2
+    modulo = math_node('FLOORED_MODULO')
+    modulo.inputs[1].default_value = sz
+    lower = math_node('SUBTRACT')
+    lower.inputs[1].default_value = sz / 2
+    delta = math_node('SUBTRACT')
+    vector = nodes.new("ShaderNodeCombineXYZ")
+    links.new(time.outputs["Frame"], speed.inputs[0])
+    links.new(attr.outputs["Attribute"], sub.inputs[0])
+    links.new(speed.outputs[0], sub.inputs[1])
+    links.new(sub.outputs[0], add.inputs[0])
+    links.new(add.outputs[0], modulo.inputs[0])
+    links.new(modulo.outputs[0], lower.inputs[0])
+    links.new(lower.outputs[0], delta.inputs[0])
+    links.new(attr.outputs["Attribute"], delta.inputs[1])
+    links.new(delta.outputs[0], vector.inputs["Z"])
+    links.new(inp.outputs["Geometry"], setpos.inputs["Geometry"])
+    links.new(vector.outputs["Vector"], setpos.inputs["Offset"])
+    links.new(setpos.outputs["Geometry"], out.inputs["Geometry"])
+    modifier = obj.modifiers.new("Rain Motion", 'NODES')
+    modifier.node_group = group
+
+
+
+def generate_light(context, s):
+    coll = collection(context, "光影")
+    target = Vector(s.light_target)
+    for name, offset, factor, color in (
+        ("Key", (s.light_distance, -s.light_distance, s.light_height), 1, s.light_color),
+        ("Fill", (-s.light_distance, -s.light_distance, s.light_height * 0.6), s.light_fill, (0.65, 0.78, 1)),
+        ("Rim", (0, s.light_distance, s.light_height), s.light_rim, (1, 1, 1)),
+    ):
+        data = bpy.data.lights.new("ra1nyxin " + name, 'AREA')
+        data.energy, data.color, data.shape, data.size = s.light_power * factor, color, 'DISK', s.light_size
+        obj = bpy.data.objects.new("ra1nyxin " + name, data)
+        coll.objects.link(obj)
+        obj.location = target + Vector(offset)
+        obj.rotation_euler = (target - obj.location).to_track_quat('-Z', 'Y').to_euler()
+
+
+class RM_OT_generate(bpy.types.Operator):
+    bl_idname = "ra1nyxin_menu.generate"
+    bl_label = "生成"
+    bl_description = "根据当前参数生成新的场景元素"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene is not None and context.mode == 'OBJECT'
+
+    def execute(self, context):
+        s = context.scene.ra1nyxin_menu
+        try:
+            if s.section == 'SKY':
+                generate_sky(context, s)
+            elif s.section == 'GROUND':
+                generate_ground(context, s)
+            elif s.section == 'FOG':
+                generate_fog(context, s)
+            elif s.section == 'RAIN':
+                generate_rain(context, s)
+            elif s.section == 'LIGHT':
+                generate_light(context, s)
+            else:
+                placed = scatter(context, s, 'tree' if s.section == 'TREE' else 'grass')
+                requested = s.tree_count if s.section == 'TREE' else s.grass_count
+                self.report({'INFO'}, f"已放置 {placed}/{requested} 个实例")
+                return {'FINISHED'}
+        except (ValueError, RuntimeError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        self.report({'INFO'}, "生成完成")
+        return {'FINISHED'}
+
+
+FIELDS = {
+    'SKY': ("sky_elevation", "sky_rotation", "sky_strength", "sky_size", "sky_intensity", "sky_air", "sky_dust", "sky_ozone"),
+    'GROUND': ("ground_type", "ground_size", "ground_resolution", "ground_height", "ground_scale", "ground_detail", "ground_roughness", "ground_seed", "ground_color"),
+    'FOG': ("fog_size", "fog_height", "fog_density", "fog_color", "fog_anisotropy", "fog_noise", "fog_noise_scale"),
+    'RAIN': ("rain_count", "rain_size", "rain_height", "rain_length", "rain_width", "rain_speed", "rain_wind", "rain_seed", "rain_color"),
+    'LIGHT': ("light_target", "light_power", "light_fill", "light_rim", "light_distance", "light_height", "light_size", "light_color"),
+    'TREE': ("tree_count", "tree_seed", "tree_height", "tree_trunk_radius", "tree_crown_radius", "tree_layers", "tree_scale_min", "tree_scale_max", "tree_slope", "tree_bark", "tree_leaf"),
+    'GRASS': ("grass_count", "grass_seed", "grass_height", "grass_width", "grass_bend", "grass_blades", "grass_scale_min", "grass_scale_max", "grass_slope", "grass_color"),
+}
+
+
+class RM_PT_panel(bpy.types.Panel):
+    bl_label = "ra1nyxinMenu"
+    bl_idname = "RM_PT_panel"
+    bl_space_type = 'VIEW_3D'
+    bl_region_type = 'UI'
+    bl_category = "ra1nyxin"
+
+    def draw(self, context):
+        layout = self.layout
+        s = context.scene.ra1nyxin_menu
+        layout.prop(s, "section", text="")
+        if s.section in {'TREE', 'GRASS'}:
+            layout.label(text="先选中散布用的网格表面", icon='INFO')
+        box = layout.box()
+        for field in FIELDS[s.section]:
+            box.prop(s, field)
+        layout.operator("ra1nyxin_menu.generate", text="生成 " + dict((x[0], x[1]) for x in [('SKY','天空'),('GROUND','地面'),('FOG','体积雾'),('RAIN','下雨'),('LIGHT','光影'),('TREE','树林'),('GRASS','草地')])[s.section], icon='ADD')
+
+
+classes = (RM_Settings, RM_OT_generate, RM_PT_panel)
+
+
+def register():
+    for cls in classes:
+        bpy.utils.register_class(cls)
+    bpy.types.Scene.ra1nyxin_menu = PointerProperty(type=RM_Settings)
+
+
+def unregister():
+    del bpy.types.Scene.ra1nyxin_menu
+    for cls in reversed(classes):
+        bpy.utils.unregister_class(cls)
+
+
+if __name__ == "__main__":
+    register()
+
