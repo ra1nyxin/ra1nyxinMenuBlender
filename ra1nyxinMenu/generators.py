@@ -22,7 +22,7 @@ def material(name, color, roughness=0.8):
 
 
 def collection(context, name):
-    c = bpy.data.collections.new("ra1nyxin | " + name)
+    c = bpy.data.collections.new(name)
     context.scene.collection.children.link(c)
     return c
 
