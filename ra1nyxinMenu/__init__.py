@@ -1,7 +1,7 @@
 bl_info = {
     "name": "ra1nyxinMenu",
     "author": "ra1nyxin",
-    "version": (0, 4, 0),
+    "version": (0, 5, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > ra1nyxin",
     "description": "Scene generators, animated dust and material presets",
@@ -20,7 +20,7 @@ MATERIAL_ITEMS = [(key, value[0], "") for key, value in MATERIALS.items()]
 
 
 class RM_Settings(bpy.types.PropertyGroup):
-    section: EnumProperty(name="生成器", items=[('SKY', "天空", ""), ('GROUND', "地面", ""), ('FOG', "体积雾", ""), ('RAIN', "下雨", ""), ('LIGHT', "光影", ""), ('TREE', "树林", ""), ('GRASS', "草地", ""), ('DUST', "粉尘", ""), ('MATERIAL', "材质置换", "")])
+    section: EnumProperty(name="生成器", items=[('SKY', "天空", ""), ('GROUND', "地面", ""), ('FOG', "体积雾", ""), ('RAIN', "下雨", ""), ('LIGHT', "光影", ""), ('TREE', "树林", ""), ('GRASS', "草地", ""), ('DUST', "粉尘", ""), ('MATERIAL', "材质", "")])
     fog_preset: EnumProperty(name="预设", items=PRESET_ITEMS['FOG'])
     rain_preset: EnumProperty(name="预设", items=PRESET_ITEMS['RAIN'])
     grass_preset: EnumProperty(name="预设", items=PRESET_ITEMS['GRASS'])
@@ -148,6 +148,12 @@ class RM_Settings(bpy.types.PropertyGroup):
     mat_metallic: FloatProperty(name="金属度", default=1, min=0, max=1)
     mat_roughness: FloatProperty(name="粗糙度", default=0.22, min=0, max=1)
     mat_transmission: FloatProperty(name="透射", default=0, min=0, max=1)
+    mat_sheen: FloatProperty(name="绒面强度", default=0, min=0, max=1)
+    mat_subsurface: FloatProperty(name="次表面散射", default=0, min=0, max=1)
+    mat_emission: FloatProperty(name="自发光强度", default=0, min=0, max=100)
+    mat_geometry: BoolProperty(name="生成几何起伏", default=False, description="为整个网格添加细分和置换修改器")
+    mat_geometry_strength: FloatProperty(name="起伏高度", default=0.025, min=0, max=1, subtype='DISTANCE', precision=3)
+    mat_geometry_levels: IntProperty(name="几何细分级别", default=2, min=0, max=4)
     mat_ior: FloatProperty(name="折射率", default=1.45, min=1, max=4)
     mat_pattern: EnumProperty(name="纹理", items=[('NONE', "无", ""), ('TILE', "瓷砖", ""), ('NOISE', "颗粒", ""), ('WOOD', "木纹", ""), ('BRUSH', "拉丝", "")], default='NONE')
     mat_scale: FloatProperty(name="纹理尺度", default=5, min=0.01, max=500)
@@ -217,7 +223,7 @@ FIELDS = {
     'LIGHT': ("light_target", "light_type", "light_spot_size", "light_spot_blend", "light_power", "light_fill", "light_rim", "light_distance", "light_height", "light_size", "light_angle", "light_color", "light_use_fill", "light_fill_color", "light_use_rim", "light_rim_color"),
     'TREE': ("tree_type", "tree_fronds", "tree_droop", "tree_count", "tree_spacing", "tree_seed", "tree_height", "tree_trunk_radius", "tree_crown_radius", "tree_layers", "tree_scale_min", "tree_scale_max", "tree_slope", "tree_align", "tree_min_height", "tree_max_height", "tree_bark", "tree_leaf"),
     'DUST': ("dust_count", "dust_size", "dust_center", "dust_radius", "dust_variation", "dust_seed", "dust_speed", "dust_drift", "dust_color", "dust_emission"),
-    'MATERIAL': ("mat_color", "mat_metallic", "mat_roughness", "mat_transmission", "mat_ior", "mat_pattern", "mat_scale", "mat_bump", "mat_grout", "mat_grout_width"),
+    'MATERIAL': ("mat_color", "mat_metallic", "mat_roughness", "mat_transmission", "mat_ior", "mat_sheen", "mat_subsurface", "mat_emission", "mat_pattern", "mat_scale", "mat_bump", "mat_grout", "mat_grout_width", "mat_geometry", "mat_geometry_strength", "mat_geometry_levels"),
     'GRASS': ("grass_count", "grass_spacing", "grass_seed", "grass_segments", "grass_tip", "grass_height", "grass_width", "grass_bend", "grass_blades", "grass_scale_min", "grass_scale_max", "grass_slope", "grass_align", "grass_min_height", "grass_max_height", "grass_color"),
 }
 
@@ -238,12 +244,16 @@ class RM_PT_panel(bpy.types.Panel):
         if s.section == 'MATERIAL':
             layout.label(text="先选中需要替换材质的物体", icon='INFO')
             layout.label(text="替换当前活动材质槽")
+            if s.mat_geometry:
+                layout.label(text="几何起伏作用于整个网格", icon='INFO')
         if s.section in {'FOG', 'RAIN', 'GRASS', 'DUST', 'MATERIAL'}:
             preset = layout.box()
             preset.prop(s, "material_preset" if s.section == 'MATERIAL' else s.section.lower() + "_preset")
             preset.operator("ra1nyxin_menu.apply_preset", icon='PRESET')
         box = layout.box()
         for field in FIELDS[s.section]:
+            if field in {"mat_geometry_strength", "mat_geometry_levels"} and not s.mat_geometry:
+                continue
             if field in {"mat_scale", "mat_bump"} and s.mat_pattern == 'NONE':
                 continue
             if field in {"mat_grout", "mat_grout_width"} and s.mat_pattern != 'TILE':

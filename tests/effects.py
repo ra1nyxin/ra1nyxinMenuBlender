@@ -71,6 +71,48 @@ s.material_preset='GLASS'
 bpy.ops.ra1nyxin_menu.apply_preset()
 assert bpy.ops.ra1nyxin_menu.generate() == {'FINISHED'}
 assert obj.data.materials[1] == second
+
+# Wood relief changes evaluated geometry without editing the source mesh.
+s.material_preset='WOOD'
+assert bpy.ops.ra1nyxin_menu.apply_preset() == {'FINISHED'}
+assert s.mat_geometry
+unrelated = obj.modifiers.new('User subdivision', 'SUBSURF')
+unrelated.levels = 0
+assert bpy.ops.ra1nyxin_menu.generate() == {'FINISHED'}
+owned = obj['_ra1nyxin_material_modifiers']
+sub = obj.modifiers[owned['subdivision']]
+disp = obj.modifiers[owned['displace']]
+assert sub.subdivision_type == 'SIMPLE' and disp.strength > 0
+assert len(obj.data.vertices) == 8
+def evaluated_coords():
+    bpy.context.view_layer.update()
+    evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+    mesh = evaluated.to_mesh()
+    coords = [v.co.copy() for v in mesh.vertices]
+    evaluated.to_mesh_clear()
+    return coords
+relief = evaluated_coords()
+disp.show_viewport = False
+flat = evaluated_coords()
+disp.show_viewport = True
+assert len(relief) > len(obj.data.vertices)
+assert max((a-b).length for a,b in zip(relief, flat)) > 0.001
+assert bpy.ops.ra1nyxin_menu.generate() == {'FINISHED'}
+assert len([m for m in obj.modifiers if m.type == 'DISPLACE']) == 1
+s.material_preset='EMISSION'
+assert bpy.ops.ra1nyxin_menu.apply_preset() == {'FINISHED'}
+assert s.mat_emission > 0 and not s.mat_geometry
+assert bpy.ops.ra1nyxin_menu.generate() == {'FINISHED'}
+assert unrelated.name in obj.modifiers
+assert not any(m.type == 'DISPLACE' for m in obj.modifiers)
+s.material_preset='PLUSH'
+assert bpy.ops.ra1nyxin_menu.apply_preset() == {'FINISHED'}
+assert s.mat_sheen > 0 and s.mat_emission == 0
+s.material_preset='CREAM'
+assert bpy.ops.ra1nyxin_menu.apply_preset() == {'FINISHED'}
+assert s.mat_subsurface > 0 and s.mat_sheen == 0
+print('Wood geometry and material switching passed')
+
 addon.unregister()
 print('All new feature checks passed')
 

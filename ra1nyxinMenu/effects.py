@@ -65,6 +65,35 @@ MATERIALS = {
     'WOOD': ("木纹", (0.36, 0.17, 0.06), 0, 0.48, 0, 1.45, 'WOOD'),
     'STONE': ("石材", (0.35, 0.34, 0.32), 0, 0.75, 0, 1.45, 'NOISE'),
     'CONCRETE': ("混凝土", (0.43, 0.43, 0.41), 0, 0.85, 0, 1.45, 'NOISE'),
+    'OAK': ("橡木", (0.48, 0.27, 0.11), 0, 0.5, 0, 1.45, 'WOOD'),
+    'WALNUT': ("胡桃木", (0.22, 0.08, 0.03), 0, 0.42, 0, 1.45, 'WOOD'),
+    'VELVET': ("天鹅绒", (0.35, 0.025, 0.055), 0, 0.8, 0, 1.45, 'NOISE'),
+    'PLUSH': ("毛绒", (0.75, 0.55, 0.43), 0, 0.85, 0, 1.45, 'NOISE'),
+    'CREAM': ("奶油", (0.95, 0.78, 0.5), 0, 0.42, 0, 1.4, 'NOISE'),
+    'EMISSION': ("发光", (1.0, 0.45, 0.08), 0, 0.3, 0, 1.45, 'NONE'),
+    'NEON': ("霓虹", (0.05, 0.5, 1.0), 0, 0.25, 0, 1.45, 'NONE'),
+    'WAX': ("蜡", (0.9, 0.8, 0.55), 0, 0.48, 0, 1.44, 'NONE'),
+    'SKIN': ("皮肤", (0.62, 0.3, 0.2), 0, 0.5, 0, 1.4, 'NOISE'),
+    'LEATHER': ("皮革", (0.16, 0.055, 0.025), 0, 0.55, 0, 1.45, 'NOISE'),
+    'SNOW': ("雪", (0.86, 0.93, 1.0), 0, 0.8, 0, 1.31, 'NOISE'),
+    'MARBLE': ("大理石", (0.78, 0.78, 0.74), 0, 0.24, 0, 1.45, 'NOISE'),
+    'FABRIC': ("布料", (0.13, 0.24, 0.38), 0, 0.8, 0, 1.45, 'NOISE'),
+}
+
+MATERIAL_EXTRAS = {
+    'WOOD': dict(mat_geometry=True, mat_geometry_strength=0.025, mat_geometry_levels=2, mat_bump=0.35),
+    'OAK': dict(mat_geometry=True, mat_geometry_strength=0.02, mat_geometry_levels=2, mat_bump=0.35),
+    'WALNUT': dict(mat_geometry=True, mat_geometry_strength=0.018, mat_geometry_levels=2, mat_bump=0.3),
+    'PLUSH': dict(mat_sheen=1.0, mat_scale=90, mat_bump=0.35),
+    'VELVET': dict(mat_sheen=0.9, mat_scale=80, mat_bump=0.12),
+    'FABRIC': dict(mat_sheen=0.5, mat_scale=80, mat_bump=0.25),
+    'CREAM': dict(mat_subsurface=0.35, mat_scale=5, mat_bump=0.15),
+    'WAX': dict(mat_subsurface=0.45),
+    'SKIN': dict(mat_subsurface=0.3, mat_scale=40, mat_bump=0.15),
+    'SNOW': dict(mat_subsurface=0.2, mat_scale=45, mat_bump=0.3),
+    'LEATHER': dict(mat_scale=45, mat_bump=0.3),
+    'EMISSION': dict(mat_emission=4),
+    'NEON': dict(mat_emission=8),
 }
 
 def apply_preset(settings):
@@ -73,6 +102,12 @@ def apply_preset(settings):
         settings.mat_color, settings.mat_metallic = color, metal
         settings.mat_roughness, settings.mat_transmission, settings.mat_ior = rough, trans, ior
         settings.mat_pattern = pattern
+        settings.mat_sheen = settings.mat_subsurface = settings.mat_emission = 0
+        settings.mat_geometry = False
+        settings.mat_geometry_strength, settings.mat_geometry_levels = 0.025, 2
+        settings.mat_scale, settings.mat_bump = 5, 0.15
+        for field, value in MATERIAL_EXTRAS.get(settings.material_preset, {}).items():
+            setattr(settings, field, value)
         return
     key = getattr(settings, settings.section.lower() + "_preset")
     values = PRESET_DEFAULTS[settings.section] | PRESETS[settings.section][key][1]
@@ -144,11 +179,19 @@ def replace_material(context, s):
         raise ValueError("请先选择一个支持材质的物体")
     if not obj.is_editable:
         raise ValueError("所选物体不可编辑")
+    if s.mat_geometry and obj.type != 'MESH':
+        raise ValueError("几何起伏需要网格物体；请关闭此选项或先转换为网格")
+    if s.mat_geometry and len(obj.data.polygons) * (4 ** s.mat_geometry_levels) > 1500000:
+        raise ValueError("细分后的面数过多，请降低几何细分级别")
     mat = material("ra1nyxin " + MATERIALS[s.material_preset][0], s.mat_color, s.mat_roughness)
     bsdf = next(n for n in mat.node_tree.nodes if n.bl_idname == 'ShaderNodeBsdfPrincipled')
     bsdf.inputs["Metallic"].default_value = s.mat_metallic
     bsdf.inputs["Transmission Weight"].default_value = s.mat_transmission
     bsdf.inputs["IOR"].default_value = s.mat_ior
+    bsdf.inputs["Sheen Weight"].default_value = s.mat_sheen
+    bsdf.inputs["Subsurface Weight"].default_value = s.mat_subsurface
+    bsdf.inputs["Emission Color"].default_value = (*s.mat_color, 1)
+    bsdf.inputs["Emission Strength"].default_value = s.mat_emission
     nodes, links = mat.node_tree.nodes, mat.node_tree.links
     if s.mat_pattern != 'NONE':
         texcoord = nodes.new("ShaderNodeTexCoord")
@@ -165,11 +208,29 @@ def replace_material(context, s):
             texture.inputs["Mortar Size"].default_value = s.mat_grout_width
             links.new(texture.outputs["Color"], bsdf.inputs["Base Color"])
             bump_source = texture.outputs["Fac"]
+        elif s.mat_pattern == 'WOOD':
+            # Directional fibres and irregular annual rings in object coordinates.
+            mapping.inputs[1].default_value = (s.mat_scale, s.mat_scale, s.mat_scale * 0.08)
+            texture = nodes.new("ShaderNodeTexNoise")
+            texture.inputs["Scale"].default_value = 1
+            texture.inputs["Detail"].default_value = 5
+            texture.inputs["Roughness"].default_value = 0.7
+            rings = nodes.new("ShaderNodeTexWave")
+            rings.wave_type = 'RINGS'
+            rings.rings_direction = 'Z'
+            rings.inputs["Scale"].default_value = 0.8
+            rings.inputs["Distortion"].default_value = 2.5
+            rings.inputs["Detail"].default_value = 3
+            links.new(mapping.outputs["Vector"], rings.inputs["Vector"])
+            grain = nodes.new("ShaderNodeMixRGB")
+            grain.blend_type = 'MULTIPLY'
+            grain.inputs[0].default_value = 0.35
+            links.new(texture.outputs["Fac"], grain.inputs[1])
+            links.new(rings.outputs["Fac"], grain.inputs[2])
+            bump_source = grain.outputs["Color"]
         else:
-            texture = nodes.new("ShaderNodeTexNoise") if s.mat_pattern in {'NOISE', 'BRUSH'} else nodes.new("ShaderNodeTexWave")
-            if s.mat_pattern == 'WOOD':
-                texture.wave_type = 'BANDS'
-                texture.inputs["Distortion"].default_value = 5
+            texture = nodes.new("ShaderNodeTexNoise")
+            texture.inputs["Scale"].default_value = 1
             if s.mat_pattern == 'BRUSH':
                 mapping.inputs[1].default_value = (s.mat_scale * 20, s.mat_scale, s.mat_scale)
             bump_source = texture.outputs["Fac"]
@@ -185,6 +246,29 @@ def replace_material(context, s):
             ramp.color_ramp.elements[1].color = (*s.mat_color, 1)
             links.new(bump_source, ramp.inputs["Fac"])
             links.new(ramp.outputs["Color"], bsdf.inputs["Base Color"])
+    # Modifiers operate on this object only, leaving the source mesh editable.
+    owned = obj.get("_ra1nyxin_material_modifiers", {})
+    for key, expected in (("displace", 'DISPLACE'), ("subdivision", 'SUBSURF')):
+        name = owned.get(key) if hasattr(owned, "get") else None
+        existing = obj.modifiers.get(name) if name else None
+        if existing and existing.type == expected:
+            obj.modifiers.remove(existing)
+    if s.mat_geometry:
+        sub = obj.modifiers.new("ra1nyxin Material Subdivision", 'SUBSURF')
+        sub.subdivision_type = 'SIMPLE'
+        sub.levels = sub.render_levels = s.mat_geometry_levels
+        displacement = obj.modifiers.new("ra1nyxin Material Relief", 'DISPLACE')
+        tex = bpy.data.textures.new("ra1nyxin Material Relief", type='WOOD' if s.mat_pattern == 'WOOD' else 'CLOUDS')
+        tex.noise_scale = max(0.01, min(2, 1 / s.mat_scale))
+        if s.mat_pattern == 'WOOD':
+            tex.wood_type = 'BANDNOISE'
+        displacement.texture = tex
+        displacement.texture_coords = 'LOCAL'
+        displacement.strength = s.mat_geometry_strength
+        displacement.mid_level = 0.5
+        obj["_ra1nyxin_material_modifiers"] = {"subdivision": sub.name, "displace": displacement.name}
+    elif "_ra1nyxin_material_modifiers" in obj:
+        del obj["_ra1nyxin_material_modifiers"]
     # Preserve shared mesh/material slots on other objects.
     if obj.data.users > 1 or obj.data.library:
         obj.data = obj.data.copy()
