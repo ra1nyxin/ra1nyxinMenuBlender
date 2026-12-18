@@ -46,16 +46,6 @@ Compress-Archive -Path ra1nyxinMenu -DestinationPath ra1nyxinMenu.zip -Force
 
 ZIP 根目录应包含 `ra1nyxinMenu/__init__.py`，然后按上面的方式安装。
 
-## 开发测试
-
-使用本机 Blender 执行后台冒烟测试：
-
-```powershell
-& "D:\Steam\steamapps\common\Blender\blender.exe" -b --factory-startup --python-exit-code 1 --python tests\smoke.py
-```
-
-测试会切换到简体中文界面，注册插件、运行七个生成器、检查关键参数和动画，再注销插件。也可以将命令中的 Blender 路径换成自己的安装路径。
-
 ## 许可证
 
 [MIT License](LICENSE) · 作者 [ra1nyxin](https://github.com/ra1nyxin)
