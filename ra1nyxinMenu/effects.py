@@ -276,5 +276,28 @@ def replace_material(context, s):
         obj.active_material = mat
     else:
         obj.data.materials.append(mat)
+    light = obj.get("_ra1nyxin_emission_light")
+    if not isinstance(light, bpy.types.Object) or light.type != 'LIGHT' or light.parent != obj:
+        light = None
+    if s.mat_emission > 0 and s.mat_light_enabled:
+        if light is None:
+            data = bpy.data.lights.new("材质辅助光", 'POINT')
+            light = bpy.data.objects.new("材质辅助光", data)
+            target_collection = next(iter(obj.users_collection), context.scene.collection)
+            target_collection.objects.link(light)
+            light.parent = obj
+            obj["_ra1nyxin_emission_light"] = light
+        light.location = tuple(sum(corner[i] for corner in obj.bound_box) / 8 for i in range(3))
+        light.data.energy = s.mat_light_power
+        light.data.color = s.mat_color
+        light.data.shadow_soft_size = s.mat_light_radius
+        # A point light inside a closed emissive mesh would otherwise be occluded.
+        light.data.use_shadow = False
+    elif light is not None:
+        bpy.data.objects.remove(light, do_unlink=True)
+        if "_ra1nyxin_emission_light" in obj:
+            del obj["_ra1nyxin_emission_light"]
+    elif "_ra1nyxin_emission_light" in obj:
+        del obj["_ra1nyxin_emission_light"]
     return mat
 

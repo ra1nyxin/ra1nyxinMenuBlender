@@ -1,7 +1,7 @@
 bl_info = {
     "name": "ra1nyxinMenu",
     "author": "ra1nyxin",
-    "version": (0, 5, 2),
+    "version": (0, 5, 3),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > ra1nyxin",
     "description": "Scene generators, animated dust and material presets",
@@ -154,6 +154,9 @@ class RM_Settings(bpy.types.PropertyGroup):
     mat_transmission: FloatProperty(name="透射", default=0, min=0, max=1)
     mat_sheen: FloatProperty(name="绒面强度", default=0, min=0, max=1)
     mat_subsurface: FloatProperty(name="次表面散射", default=0, min=0, max=1)
+    mat_light_enabled: BoolProperty(name="添加辅助光", default=True, description="创建跟随物体的点光源，让 Eevee 照亮周围环境")
+    mat_light_power: FloatProperty(name="辅助光功率", default=200, min=0, max=1000000, subtype='POWER')
+    mat_light_radius: FloatProperty(name="辅助光半径", default=0.25, min=0, max=100, subtype='DISTANCE')
     mat_emission: FloatProperty(name="自发光强度", default=0, min=0, max=100)
     mat_geometry: BoolProperty(name="生成几何起伏", default=False, description="为整个网格添加细分和置换修改器")
     mat_geometry_strength: FloatProperty(name="起伏高度", default=0.025, min=0, max=1, subtype='DISTANCE', precision=3)
@@ -227,7 +230,7 @@ FIELDS = {
     'LIGHT': ("light_target", "light_type", "light_spot_size", "light_spot_blend", "light_power", "light_fill", "light_rim", "light_distance", "light_height", "light_size", "light_angle", "light_color", "light_use_fill", "light_fill_color", "light_use_rim", "light_rim_color"),
     'TREE': ("tree_type", "tree_fronds", "tree_droop", "tree_count", "tree_spacing", "tree_seed", "tree_height", "tree_trunk_radius", "tree_crown_radius", "tree_layers", "tree_scale_min", "tree_scale_max", "tree_slope", "tree_align", "tree_min_height", "tree_max_height", "tree_bark", "tree_leaf"),
     'DUST': ("dust_count", "dust_size", "dust_center", "dust_radius", "dust_variation", "dust_seed", "dust_speed", "dust_drift", "dust_color", "dust_emission"),
-    'MATERIAL': ("mat_color", "mat_metallic", "mat_roughness", "mat_transmission", "mat_ior", "mat_sheen", "mat_subsurface", "mat_emission", "mat_pattern", "mat_scale", "mat_bump", "mat_grout", "mat_grout_width", "mat_geometry", "mat_geometry_strength", "mat_geometry_levels"),
+    'MATERIAL': ("mat_color", "mat_metallic", "mat_roughness", "mat_transmission", "mat_ior", "mat_sheen", "mat_subsurface", "mat_emission", "mat_light_enabled", "mat_light_power", "mat_light_radius", "mat_pattern", "mat_scale", "mat_bump", "mat_grout", "mat_grout_width", "mat_geometry", "mat_geometry_strength", "mat_geometry_levels"),
     'GRASS': ("grass_count", "grass_spacing", "grass_seed", "grass_segments", "grass_tip", "grass_height", "grass_width", "grass_bend", "grass_blades", "grass_scale_min", "grass_scale_max", "grass_slope", "grass_align", "grass_min_height", "grass_max_height", "grass_color"),
 }
 
@@ -249,7 +252,7 @@ class RM_PT_panel(bpy.types.Panel):
             layout.label(text="先选中需要替换材质的物体", icon='INFO')
             layout.label(text="替换当前活动材质槽")
             if s.mat_emission > 0:
-                layout.label(text="照亮周围：推荐 Cycles", icon='LIGHT')
+                layout.label(text="辅助光也会影响 Cycles", icon='LIGHT')
             if s.mat_geometry:
                 layout.label(text="几何起伏作用于整个网格", icon='INFO')
         if s.section in {'FOG', 'RAIN', 'GRASS', 'DUST', 'MATERIAL'}:
@@ -258,6 +261,8 @@ class RM_PT_panel(bpy.types.Panel):
             preset.operator("ra1nyxin_menu.apply_preset", icon='PRESET')
         box = layout.box()
         for field in FIELDS[s.section]:
+            if field in {"mat_light_enabled", "mat_light_power", "mat_light_radius"} and (s.mat_emission <= 0 or (field != "mat_light_enabled" and not s.mat_light_enabled)):
+                continue
             if field in {"mat_geometry_strength", "mat_geometry_levels"} and not s.mat_geometry:
                 continue
             if field in {"mat_scale", "mat_bump"} and s.mat_pattern == 'NONE':
