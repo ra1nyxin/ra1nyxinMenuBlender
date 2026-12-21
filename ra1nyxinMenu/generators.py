@@ -500,3 +500,155 @@ def generate_light(context, s):
         obj.rotation_euler = (target - obj.location).to_track_quat('-Z', 'Y').to_euler()
 
 
+
+
+"""Minecraft skin model import."""
+import os
+
+import bpy
+from bpy.props import StringProperty
+from bpy_extras.io_utils import ImportHelper
+
+
+
+def _skin_material(image, overlay):
+    mat = bpy.data.materials.new("MC 皮肤外层" if overlay else "MC 皮肤")
+    mat.use_nodes = True
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    nodes.clear()
+    output = nodes.new('ShaderNodeOutputMaterial')
+    bsdf = nodes.new('ShaderNodeBsdfPrincipled')
+    texture = nodes.new('ShaderNodeTexImage')
+    texture.image = image
+    texture.interpolation = 'Closest'
+    texture.extension = 'EXTEND'
+    bsdf.inputs['Roughness'].default_value = 0.8
+    links.new(texture.outputs['Color'], bsdf.inputs['Base Color'])
+    if overlay:
+        links.new(texture.outputs['Alpha'], bsdf.inputs['Alpha'])
+        if hasattr(mat, 'surface_render_method'):
+            mat.surface_render_method = 'DITHERED'
+        elif hasattr(mat, 'blend_method'):
+            mat.blend_method = 'HASHED'
+    links.new(bsdf.outputs['BSDF'], output.inputs['Surface'])
+    return mat
+
+
+def _cuboid(verts, faces, uvs, material_indices, bounds, atlas, image_height, overlay=False, mirror=False):
+    """Append a box and map the standard Minecraft cuboid skin net."""
+    x0, x1, y0, y1, z0, z1 = bounds
+    u, v, w, h, d = atlas
+    start = len(verts)
+    verts.extend([(x0,y0,z0), (x1,y0,z0), (x1,y1,z0), (x0,y1,z0),
+                  (x0,y0,z1), (x1,y0,z1), (x1,y1,z1), (x0,y1,z1)])
+    # Face order follows bottom-left, bottom-right, top-right, top-left as seen from outside.
+    faces.extend([tuple(start+i for i in face) for face in
+                  ((0,1,5,4), (1,2,6,5), (2,3,7,6), (3,0,4,7),
+                   (4,5,6,7), (3,2,1,0))])
+    rectangles = [
+        (u+d, v+d, w, h),       # front (-Y)
+        (u+d+w, v+d, d, h),     # left side (+X)
+        (u+d+w+d, v+d, w, h),   # back (+Y)
+        (u, v+d, d, h),         # right side (-X)
+        (u+d, v, w, d),         # top
+        (u+d+w, v, w, d),       # bottom
+    ]
+    if mirror:
+        rectangles[1], rectangles[3] = rectangles[3], rectangles[1]
+    for rx, ry, rw, rh in rectangles:
+        left, right = rx / 64, (rx+rw) / 64
+        top, bottom = 1-ry/image_height, 1-(ry+rh)/image_height
+        if mirror:
+            left, right = right, left
+        uvs.extend([(left,bottom),(right,bottom),(right,top),(left,top)])
+        material_indices.append(1 if overlay else 0)
+
+
+def import_character(context, filepath, arm_type, pack_image, pixel_size):
+    path = bpy.path.abspath(filepath)
+    if not os.path.isfile(path) or not path.lower().endswith('.png'):
+        raise ValueError("请选择存在的 PNG 皮肤文件")
+    image = bpy.data.images.load(path, check_existing=False)
+    width, height = image.size
+    if width != 64 or height not in (32, 64):
+        bpy.data.images.remove(image)
+        raise ValueError("皮肤尺寸必须为 64×64 或 64×32 像素")
+    if height == 32 and arm_type == 'SLIM':
+        bpy.data.images.remove(image)
+        raise ValueError("64×32 旧版皮肤只支持粗手臂")
+    if pack_image:
+        image.pack()
+    base_mat = _skin_material(image, False)
+    overlay_mat = _skin_material(image, True)
+    coll = collection(context, "MC人物")
+    modern = height == 64
+    arm = 3 if arm_type == 'SLIM' else 4
+
+    # Origins are at the waist, neck, shoulders and hip joints, in pixel units.
+    parts = [
+        ("身体", (0,0,12), (-4,4,-2,2,0,12), (16,16,8,12,4), (16,32,8,12,4), False),
+        ("头", (0,0,24), (-4,4,-4,4,0,8), (0,0,8,8,8), (32,0,8,8,8), False),
+        ("右臂", (-4,0,22), (-arm,0,-2,2,-10,2), (40,16,arm,12,4), (40,32,arm,12,4), False),
+        ("左臂", (4,0,22), (0,arm,-2,2,-10,2), (32,48,arm,12,4) if modern else (40,16,arm,12,4), (48,48,arm,12,4), not modern),
+        ("右腿", (-2,0,12), (-2,2,-2,2,-12,0), (0,16,4,12,4), (0,32,4,12,4), False),
+        ("左腿", (2,0,12), (-2,2,-2,2,-12,0), (16,48,4,12,4) if modern else (0,16,4,12,4), (0,48,4,12,4), not modern),
+    ]
+    objs = []
+    for name, pivot, bounds, base_atlas, outer_atlas, mirrored in parts:
+        verts, faces, uv_coords, indices = [], [], [], []
+        _cuboid(verts, faces, uv_coords, indices, bounds, base_atlas, height, mirror=mirrored)
+        if modern or name == "头":
+            extra = 0.5 if name == "头" else 0.25
+            x0,x1,y0,y1,z0,z1 = bounds
+            expanded = (x0-extra,x1+extra,y0-extra,y1+extra,z0-extra,z1+extra)
+            _cuboid(verts, faces, uv_coords, indices, expanded, outer_atlas, height, overlay=True)
+        mesh = bpy.data.meshes.new("MC " + name)
+        mesh.from_pydata([tuple(c * pixel_size for c in vert) for vert in verts], [], faces)
+        mesh.update()
+        mesh.materials.append(base_mat)
+        mesh.materials.append(overlay_mat)
+        uv = mesh.uv_layers.new(name="Skin UV")
+        for polygon, index in zip(mesh.polygons, indices):
+            polygon.material_index = index
+        for loop, coord in zip(uv.data, uv_coords):
+            loop.uv = coord
+        obj = bpy.data.objects.new("MC " + name, mesh)
+        coll.objects.link(obj)
+        obj.location = tuple(c * pixel_size for c in pivot)
+        objs.append(obj)
+    body = objs[0]
+    cursor = context.scene.cursor.location.copy()
+    body.location += cursor
+    for obj in objs[1:]:
+        obj.parent = body
+        obj.location = obj.location - (body.location - cursor)
+    for selected in context.selected_objects:
+        selected.select_set(False)
+    body.select_set(True)
+    context.view_layer.objects.active = body
+    return objs
+
+
+class RM_OT_import_mc(bpy.types.Operator, ImportHelper):
+    bl_idname = "ra1nyxin_menu.import_mc"
+    bl_label = "选择皮肤并导入人物"
+    bl_description = "导入本地 Minecraft 皮肤并创建可摆动作的双层人物"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    filename_ext = ".png"
+    filter_glob: StringProperty(default="*.png", options={'HIDDEN'})
+
+    @classmethod
+    def poll(cls, context):
+        return context.scene is not None and context.mode == 'OBJECT'
+
+    def execute(self, context):
+        settings = context.scene.ra1nyxin_menu
+        try:
+            import_character(context, self.filepath, settings.mc_arm, settings.mc_pack, settings.mc_pixel_size)
+        except (ValueError, RuntimeError, OSError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        self.report({'INFO'}, "MC 人物导入完成")
+        return {'FINISHED'}
+
