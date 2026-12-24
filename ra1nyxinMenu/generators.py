@@ -1,6 +1,15 @@
 """Scene geometry and environment generators."""
+import base64
+import json
 import math
+import os
 import random
+import re
+import tempfile
+import threading
+import urllib.error
+import urllib.parse
+import urllib.request
 
 import bpy
 from mathutils import Matrix, Quaternion, Vector, noise
@@ -564,7 +573,7 @@ def _cuboid(verts, faces, uvs, material_indices, bounds, atlas, image_height, ov
         material_indices.append(1 if overlay else 0)
 
 
-def import_character(context, filepath, arm_type, pack_image, pixel_size):
+def import_character(context, filepath, arm_type, pack_image, pixel_size, cape_path=None):
     path = bpy.path.abspath(filepath)
     if not os.path.isfile(path) or not path.lower().endswith('.png'):
         raise ValueError("请选择存在的 PNG 皮肤文件")
@@ -576,8 +585,21 @@ def import_character(context, filepath, arm_type, pack_image, pixel_size):
     if height == 32 and arm_type == 'SLIM':
         bpy.data.images.remove(image)
         raise ValueError("64×32 旧版皮肤只支持粗手臂")
+    cape_image = None
+    if cape_path:
+        try:
+            cape_image = bpy.data.images.load(bpy.path.abspath(cape_path), check_existing=False)
+        except (RuntimeError, OSError):
+            bpy.data.images.remove(image)
+            raise
+        if tuple(cape_image.size) != (64, 32):
+            bpy.data.images.remove(cape_image)
+            bpy.data.images.remove(image)
+            raise ValueError("披风贴图必须为 64×32 像素")
     if pack_image:
         image.pack()
+        if cape_image:
+            cape_image.pack()
     base_mat = _skin_material(image, False)
     overlay_mat = _skin_material(image, True)
     coll = collection(context, "MC人物")
@@ -616,6 +638,23 @@ def import_character(context, filepath, arm_type, pack_image, pixel_size):
         coll.objects.link(obj)
         obj.location = tuple(c * pixel_size for c in pivot)
         objs.append(obj)
+    if cape_image:
+        cape_mat = _skin_material(cape_image, False)
+        cape_verts, cape_faces, cape_uvs, cape_indices = [], [], [], []
+        _cuboid(cape_verts, cape_faces, cape_uvs, cape_indices,
+                (-5, 5, 2, 3, -16, 0), (0, 1, 10, 16, 1), 32)
+        cape_mesh = bpy.data.meshes.new("MC 披风")
+        cape_mesh.from_pydata([tuple(c * pixel_size for c in vert) for vert in cape_verts], [], cape_faces)
+        cape_mesh.update()
+        cape_mesh.materials.append(cape_mat)
+        uv = cape_mesh.uv_layers.new(name="Cape UV")
+        for loop, coord in zip(uv.data, cape_uvs):
+            loop.uv = coord
+        cape = bpy.data.objects.new("MC 披风", cape_mesh)
+        coll.objects.link(cape)
+        cape.location = (0, 0, 24 * pixel_size)
+        objs.append(cape)
+
     body = objs[0]
     cursor = context.scene.cursor.location.copy()
     body.location += cursor
@@ -652,3 +691,163 @@ class RM_OT_import_mc(bpy.types.Operator, ImportHelper):
         self.report({'INFO'}, "MC 人物导入完成")
         return {'FINISHED'}
 
+
+
+def fetch_java_profile(username, timeout=12):
+    """Resolve a Java username and retrieve its public skin/cape textures."""
+    username = username.strip()
+    if not re.fullmatch(r"[A-Za-z0-9_]{3,16}", username):
+        raise ValueError("Java 游戏名必须为 3–16 位字母、数字或下划线")
+    headers = {"User-Agent": "ra1nyxinMenu/0.8.0 (Blender addon)"}
+
+    def get_json(url, not_found_message):
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"官方接口返回 HTTP {response.status}")
+                raw = response.read(1024 * 1024 + 1)
+                if len(raw) > 1024 * 1024:
+                    raise ValueError("官方接口响应超出大小限制")
+                return json.loads(raw.decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            if exc.code == 404:
+                raise ValueError(not_found_message) from exc
+            if exc.code == 429:
+                raise RuntimeError("Mojang 接口请求过于频繁，请稍后再试") from exc
+            raise RuntimeError(f"Mojang 接口返回 HTTP {exc.code}") from exc
+        except urllib.error.URLError as exc:
+            raise RuntimeError(f"连接 Mojang 接口失败：{exc.reason}") from exc
+        except TimeoutError as exc:
+            raise RuntimeError("连接 Mojang 接口超时") from exc
+
+    encoded_name = urllib.parse.quote(username, safe="")
+    profile = get_json(
+        f"https://api.mojang.com/users/profiles/minecraft/{encoded_name}",
+        "没有找到这个 Java 版正版游戏名",
+    )
+    uuid = profile.get("id", "")
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", uuid):
+        raise RuntimeError("Mojang 返回的 UUID 格式无效")
+    session = get_json(
+        f"https://sessionserver.mojang.com/session/minecraft/profile/{uuid}?unsigned=false",
+        "无法读取这个账号的公开皮肤资料",
+    )
+    properties = session.get("properties", [])
+    encoded = next((item.get("value") for item in properties if item.get("name") == "textures"), None)
+    if not encoded:
+        raise ValueError("这个账号没有公开的皮肤资料")
+    try:
+        texture_data = json.loads(base64.b64decode(encoded, validate=True).decode("utf-8"))
+        textures = texture_data.get("textures", {})
+        skin_url = textures.get("SKIN", {}).get("url")
+        cape_url = textures.get("CAPE", {}).get("url")
+        if not skin_url:
+            raise ValueError("该账号没有自定义皮肤，暂不支持自动生成默认皮肤")
+        def official_url(url):
+            parsed = urllib.parse.urlparse(url)
+            if parsed.scheme not in ("http", "https") or parsed.hostname != "textures.minecraft.net" or parsed.port is not None or not re.fullmatch(r"/texture/[a-fA-F0-9]+", parsed.path) or parsed.query or parsed.fragment:
+                raise ValueError("Mojang 返回了无效的贴图地址")
+            return "https://textures.minecraft.net" + parsed.path
+        skin_url = official_url(skin_url)
+        if cape_url:
+            cape_url = official_url(cape_url)
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+        if isinstance(exc, ValueError) and str(exc) == "账号没有可用的公开皮肤":
+            raise
+        raise RuntimeError("无法解析 Mojang 返回的皮肤资料") from exc
+
+    def download(url, label):
+        class NoRedirect(urllib.request.HTTPRedirectHandler):
+            def redirect_request(self, req, fp, code, msg, headers, newurl):
+                raise RuntimeError("贴图下载不支持重定向")
+        request = urllib.request.Request(url, headers=headers)
+        try:
+            with urllib.request.build_opener(NoRedirect).open(request, timeout=timeout) as response:
+                data = response.read(2 * 1024 * 1024 + 1)
+        except (urllib.error.URLError, TimeoutError) as exc:
+            raise RuntimeError(f"下载{label}失败：{exc}") from exc
+        if len(data) > 2 * 1024 * 1024:
+            raise ValueError(f"{label}图片超过 2 MB")
+        if not data.startswith(b"\x89PNG\r\n\x1a\n"):
+            raise ValueError(f"{label}不是有效 PNG 图片")
+        return data
+
+    return {
+        "username": session.get("name", profile.get("name", username)),
+        "uuid": uuid,
+        "skin": download(skin_url, "皮肤"),
+        "cape": download(cape_url, "披风") if cape_url else None,
+    }
+
+
+class RM_OT_import_java(bpy.types.Operator):
+    bl_idname = "ra1nyxin_menu.import_java"
+    bl_label = "从 Mojang 获取并导入"
+    bl_description = "通过官方 Java 版正版账号接口获取皮肤与披风"
+    bl_options = {'REGISTER', 'UNDO'}
+
+    username: StringProperty(name="Java 正版游戏名")
+
+    def invoke(self, context, event):
+        settings = context.scene.ra1nyxin_menu
+        if not settings.mc_username.strip():
+            self.report({'ERROR'}, "请先输入 Java 版正版游戏名")
+            return {'CANCELLED'}
+        self._username = settings.mc_username.strip()
+        self._arm = settings.mc_arm
+        self._pixel_size = settings.mc_pixel_size
+        self._state = {"done": threading.Event(), "result": None, "error": None}
+        state = self._state
+        username = self._username
+
+        def worker():
+            try:
+                state["result"] = fetch_java_profile(username)
+            except Exception as exc:
+                state["error"] = str(exc)
+            finally:
+                state["done"].set()
+
+        threading.Thread(target=worker, name="ra1nyxin Mojang lookup", daemon=True).start()
+        self._timer = context.window_manager.event_timer_add(0.1, window=context.window)
+        context.window_manager.modal_handler_add(self)
+        self.report({'INFO'}, f"正在查询 {self._username} 的 Java 版皮肤…")
+        return {'RUNNING_MODAL'}
+
+    def _finish(self, context):
+        if getattr(self, "_timer", None):
+            context.window_manager.event_timer_remove(self._timer)
+            self._timer = None
+
+    def modal(self, context, event):
+        if event.type == 'ESC':
+            self._finish(context)
+            self.report({'INFO'}, "已取消查询")
+            return {'CANCELLED'}
+        if event.type != 'TIMER' or not self._state["done"].is_set():
+            return {'PASS_THROUGH'}
+        self._finish(context)
+        if self._state["error"]:
+            self.report({'ERROR'}, self._state["error"])
+            return {'CANCELLED'}
+        result = self._state["result"]
+        try:
+            with tempfile.TemporaryDirectory(prefix="ra1nyxin_mc_") as folder:
+                skin_path = os.path.join(folder, "skin.png")
+                with open(skin_path, "wb") as stream:
+                    stream.write(result["skin"])
+                cape_path = None
+                if result["cape"]:
+                    cape_path = os.path.join(folder, "cape.png")
+                    with open(cape_path, "wb") as stream:
+                        stream.write(result["cape"])
+                import_character(
+                    context, skin_path, self._arm, True, self._pixel_size, cape_path
+                )
+        except (ValueError, RuntimeError, OSError) as exc:
+            self.report({'ERROR'}, str(exc))
+            return {'CANCELLED'}
+        cape_message = "（含披风）" if result["cape"] else "（该账号没有公开披风）"
+        self.report({'INFO'}, f"{result['username']} 导入完成 {cape_message}")
+        return {'FINISHED'}

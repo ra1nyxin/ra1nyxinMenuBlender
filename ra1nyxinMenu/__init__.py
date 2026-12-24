@@ -1,7 +1,7 @@
 bl_info = {
     "name": "ra1nyxinMenu",
     "author": "ra1nyxin",
-    "version": (0, 7, 0),
+    "version": (0, 8, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > ra1nyxin",
     "description": "Scene generators, animated dust and material presets",
@@ -11,8 +11,8 @@ bl_info = {
 import math
 
 import bpy
-from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty
-from .generators import generate_sky, generate_ground, generate_cloud, generate_fog, generate_rain, generate_light, scatter, RM_OT_import_mc
+from bpy.props import BoolProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, StringProperty
+from .generators import generate_sky, generate_ground, generate_cloud, generate_fog, generate_rain, generate_light, scatter, RM_OT_import_mc, RM_OT_import_java
 from .effects import PRESETS, MATERIALS, apply_preset, make_dust, replace_material
 
 PRESET_ITEMS = {section: [(key, value[0], "") for key, value in presets.items()] for section, presets in PRESETS.items()}
@@ -26,6 +26,7 @@ def update_material_preset(settings, context):
 class RM_Settings(bpy.types.PropertyGroup):
     section: EnumProperty(name="生成器", items=[('SKY', "天空", ""), ('GROUND', "地面", ""), ('CLOUD', "云", ""), ('FOG', "体积雾", ""), ('RAIN', "下雨", ""), ('LIGHT', "光影", ""), ('TREE', "树林", ""), ('GRASS', "草地", ""), ('DUST', "粉尘", ""), ('MATERIAL', "材质", ""), ('MC', "MC人物", "")])
     cloud_preset: EnumProperty(name="预设", items=PRESET_ITEMS['CLOUD'])
+    mc_username: StringProperty(name="Java 正版游戏名", maxlen=16)
     mc_arm: EnumProperty(name="手臂类型", items=[('WIDE', "粗手臂 Steve", ""), ('SLIM', "细手臂 Alex", "")], default='WIDE')
     mc_pack: BoolProperty(name="打包皮肤到 blend", default=True)
     mc_pixel_size: FloatProperty(name="每像素尺寸", default=0.0625, min=0.001, max=10, subtype='DISTANCE', precision=4)
@@ -270,6 +271,10 @@ class RM_PT_panel(bpy.types.Panel):
             layout.prop(s, "mc_pixel_size")
             layout.label(text="从 3D 游标位置生成")
             layout.operator("ra1nyxin_menu.import_mc", icon='FILE_IMAGE')
+            layout.separator()
+            layout.prop(s, "mc_username")
+            layout.operator("ra1nyxin_menu.import_java", icon='URL')
+            layout.label(text="在线皮肤和披风会自动打包")
             return
         if s.section in {'TREE', 'GRASS'}:
             layout.label(text="先选中散布用的网格表面", icon='INFO')
@@ -312,7 +317,7 @@ class RM_PT_panel(bpy.types.Panel):
         layout.operator("ra1nyxin_menu.generate", text=labels[s.section], icon='MATERIAL' if s.section == 'MATERIAL' else 'ADD')
 
 
-classes = (RM_Settings, RM_OT_generate, RM_OT_apply_preset, RM_OT_import_mc, RM_PT_panel)
+classes = (RM_Settings, RM_OT_generate, RM_OT_apply_preset, RM_OT_import_mc, RM_OT_import_java, RM_PT_panel)
 
 
 def register():
