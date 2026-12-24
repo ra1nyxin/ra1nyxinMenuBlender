@@ -7,6 +7,7 @@ import random
 import re
 import tempfile
 import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -643,6 +644,8 @@ def import_character(context, filepath, arm_type, pack_image, pixel_size, cape_p
         cape_verts, cape_faces, cape_uvs, cape_indices = [], [], [], []
         _cuboid(cape_verts, cape_faces, cape_uvs, cape_indices,
                 (-5, 5, 2, 3, -16, 0), (0, 1, 10, 16, 1), 32)
+        # Minecraft's visible cape design faces the back (+Y) of the character.
+        cape_uvs[0:4], cape_uvs[8:12] = cape_uvs[8:12], cape_uvs[0:4]
         cape_mesh = bpy.data.meshes.new("MC 披风")
         cape_mesh.from_pydata([tuple(c * pixel_size for c in vert) for vert in cape_verts], [], cape_faces)
         cape_mesh.update()
@@ -700,16 +703,27 @@ def fetch_java_profile(username, timeout=12):
         raise ValueError("Java 游戏名必须为 3–16 位字母、数字或下划线")
     headers = {"User-Agent": "ra1nyxinMenu/0.8.0 (Blender addon)"}
 
+    def request_with_retries(open_request, limit):
+        for attempt in range(3):
+            try:
+                with open_request() as response:
+                    data = response.read(limit + 1)
+                    if len(data) > limit:
+                        raise ValueError("服务器响应超出大小限制")
+                    return data
+            except urllib.error.HTTPError as exc:
+                if exc.code not in (408, 429, 500, 502, 503, 504) or attempt == 2:
+                    raise
+            except (urllib.error.URLError, TimeoutError, OSError):
+                if attempt == 2:
+                    raise
+            time.sleep(0.4 * (attempt + 1))
+
     def get_json(url, not_found_message):
         request = urllib.request.Request(url, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                if response.status != 200:
-                    raise RuntimeError(f"官方接口返回 HTTP {response.status}")
-                raw = response.read(1024 * 1024 + 1)
-                if len(raw) > 1024 * 1024:
-                    raise ValueError("官方接口响应超出大小限制")
-                return json.loads(raw.decode("utf-8"))
+            raw = request_with_retries(lambda: urllib.request.urlopen(request, timeout=timeout), 1024 * 1024)
+            return json.loads(raw.decode("utf-8"))
         except urllib.error.HTTPError as exc:
             if exc.code == 404:
                 raise ValueError(not_found_message) from exc
@@ -718,8 +732,8 @@ def fetch_java_profile(username, timeout=12):
             raise RuntimeError(f"Mojang 接口返回 HTTP {exc.code}") from exc
         except urllib.error.URLError as exc:
             raise RuntimeError(f"连接 Mojang 接口失败：{exc.reason}") from exc
-        except TimeoutError as exc:
-            raise RuntimeError("连接 Mojang 接口超时") from exc
+        except (TimeoutError, OSError) as exc:
+            raise RuntimeError(f"连接 Mojang 接口失败：{exc}") from exc
 
     encoded_name = urllib.parse.quote(username, safe="")
     profile = get_json(
@@ -763,9 +777,8 @@ def fetch_java_profile(username, timeout=12):
                 raise RuntimeError("贴图下载不支持重定向")
         request = urllib.request.Request(url, headers=headers)
         try:
-            with urllib.request.build_opener(NoRedirect).open(request, timeout=timeout) as response:
-                data = response.read(2 * 1024 * 1024 + 1)
-        except (urllib.error.URLError, TimeoutError) as exc:
+            data = request_with_retries(lambda: urllib.request.build_opener(NoRedirect).open(request, timeout=timeout), 2 * 1024 * 1024)
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise RuntimeError(f"下载{label}失败：{exc}") from exc
         if len(data) > 2 * 1024 * 1024:
             raise ValueError(f"{label}图片超过 2 MB")

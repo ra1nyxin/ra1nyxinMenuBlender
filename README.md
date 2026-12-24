@@ -1,5 +1,4 @@
-<img width="100%" height="100%" alt="awa" src="https://github.com/user-attachments/assets/42e5c476-3890-4ffa-8c43-3c33d682fb87" />
-<img width="100%" height="100%" alt="owo" src="https://github.com/user-attachments/assets/5b72e7b4-b6e3-417d-8a5e-857cab33f8de" />
+<img width="100%" height="100%" alt="mc" src="https://github.com/user-attachments/assets/d73a500e-85fe-4021-8b56-7a79957fe465" />
 
 # ra1nyxinMenu
 
@@ -9,7 +8,7 @@
 [![Release](https://img.shields.io/github/v/release/ra1nyxin/ra1nyxinMenuBlender?include_prereleases&style=flat-square&color=8b5cf6)](https://github.com/ra1nyxin/ra1nyxinMenuBlender/releases)
 [![License](https://img.shields.io/github/license/ra1nyxin/ra1nyxinMenuBlender?style=flat-square&color=blue)](LICENSE)
 
-当前版本：**0.8.0**
+当前版本：**0.8.1**
 
 | 生成器 | 可调整的内容 |
 | --- | --- |

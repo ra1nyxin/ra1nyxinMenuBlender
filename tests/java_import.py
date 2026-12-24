@@ -1,4 +1,4 @@
-import base64, json, os, sys, tempfile
+import base64, json, os, sys, tempfile, urllib.error
 from pathlib import Path
 from unittest.mock import patch
 import bpy
@@ -25,6 +25,34 @@ class Opener:
 with patch.object(gen.urllib.request,'urlopen',api), patch.object(gen.urllib.request,'build_opener',lambda *args:Opener()):
  result=gen.fetch_java_profile('TestUser')
  assert result['cape'] and result['skin']
+# Retry transient connection and response-read failures; cap attempts at three.
+attempts = {'api': 0, 'download': 0}
+def flaky_api(req, timeout):
+ attempts['api'] += 1
+ if attempts['api'] < 3:
+  raise urllib.error.URLError('temporary')
+ return api(req, timeout)
+class FlakyResponse(Response):
+ def read(self, n):
+  attempts['download'] += 1
+  if attempts['download'] < 3:
+   raise TimeoutError('read timeout')
+  return super().read(n)
+class FlakyOpener:
+ def open(self, req, timeout): return FlakyResponse(b'\x89PNG\r\n\x1a\nmock')
+with patch.object(gen.urllib.request,'urlopen',flaky_api), patch.object(gen.urllib.request,'build_opener',lambda *args:FlakyOpener()), patch.object(gen.time,'sleep'):
+ assert gen.fetch_java_profile('TestUser')['skin']
+ assert attempts['api'] == 4 and attempts['download'] == 4
+attempts['api'] = 0
+def failed_api(req,timeout):
+ attempts['api'] += 1
+ raise urllib.error.URLError('offline')
+with patch.object(gen.urllib.request,'urlopen',failed_api), patch.object(gen.time,'sleep'):
+ try:
+  gen.fetch_java_profile('TestUser')
+  raise AssertionError('network failure accepted')
+ except RuntimeError: pass
+ assert attempts['api'] == 3
 try:
  gen.fetch_java_profile('invalid/name')
  raise AssertionError('invalid username accepted')
@@ -41,6 +69,19 @@ with tempfile.TemporaryDirectory() as folder:
  assert len(cloak.data.polygons)==6
  assert cloak.data.materials[0].node_tree.nodes.get('Image Texture').image.packed_file
  assert cloak.location.z==0.75
+ # The exterior (+Y) uses the front design on the cape texture.
+ poly=cloak.data.polygons[2]
+ uv=cloak.data.uv_layers.active.data
+ xs=[uv[i].uv.x for i in poly.loop_indices]
+ assert abs(min(xs)-1/64)<1e-6 and abs(max(xs)-11/64)<1e-6
+ from mathutils import Matrix
+ bpy.context.view_layer.update()
+ relative = body.matrix_world.inverted() @ cloak.matrix_world
+ for change in (Matrix.Translation((3,2,1)), Matrix.Rotation(0.7,4,'Z'), Matrix.Diagonal((2,2,2,1))):
+  body.matrix_world = change @ body.matrix_world
+  bpy.context.view_layer.update()
+  actual=body.matrix_world.inverted() @ cloak.matrix_world
+  assert max(abs(actual[r][c]-relative[r][c]) for r in range(4) for c in range(4)) < 1e-5
  assert abs(items[2].data.vertices[1].co.x-items[2].data.vertices[0].co.x-0.1875)<1e-6
  print('JAVA_API_AND_CAPE_PASSED')
 addon.unregister()

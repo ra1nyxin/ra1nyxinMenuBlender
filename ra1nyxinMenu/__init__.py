@@ -1,7 +1,7 @@
 bl_info = {
     "name": "ra1nyxinMenu",
     "author": "ra1nyxin",
-    "version": (0, 8, 0),
+    "version": (0, 8, 1),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > ra1nyxin",
     "description": "Scene generators, animated dust and material presets",
@@ -26,7 +26,7 @@ def update_material_preset(settings, context):
 class RM_Settings(bpy.types.PropertyGroup):
     section: EnumProperty(name="生成器", items=[('SKY', "天空", ""), ('GROUND', "地面", ""), ('CLOUD', "云", ""), ('FOG', "体积雾", ""), ('RAIN', "下雨", ""), ('LIGHT', "光影", ""), ('TREE', "树林", ""), ('GRASS', "草地", ""), ('DUST', "粉尘", ""), ('MATERIAL', "材质", ""), ('MC', "MC人物", "")])
     cloud_preset: EnumProperty(name="预设", items=PRESET_ITEMS['CLOUD'])
-    mc_username: StringProperty(name="Java 正版游戏名", maxlen=16)
+    mc_username: StringProperty(name="游戏名", maxlen=16)
     mc_arm: EnumProperty(name="手臂类型", items=[('WIDE', "粗手臂 Steve", ""), ('SLIM', "细手臂 Alex", "")], default='WIDE')
     mc_pack: BoolProperty(name="打包皮肤到 blend", default=True)
     mc_pixel_size: FloatProperty(name="每像素尺寸", default=0.0625, min=0.001, max=10, subtype='DISTANCE', precision=4)
